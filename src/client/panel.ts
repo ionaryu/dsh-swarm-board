@@ -3,7 +3,9 @@
  *
  * One poll loop per mounted panel: 2 s while the document is visible, skipped
  * while it is hidden, and disposed with the component (which is itself mounted
- * only while this panel is the selected main panel).
+ * only while this panel is the selected main panel). The panel names exactly
+ * one conversation — the one the user is looking at — and never asks for a
+ * list.
  *
  * Every string comes from `props.translate`, the translator this plugin binds
  * for its own namespace. The panel deliberately does not read a synthesized
@@ -14,7 +16,7 @@
  */
 
 import { createElement as h, useEffect, useMemo, useState, type ReactElement } from 'react'
-import type { SnapshotBody, SnapshotMember, SnapshotPost, SnapshotSummary, SnapshotSwarm } from '../snapshot-types.ts'
+import type { SnapshotBody, SnapshotMember, SnapshotPost, SnapshotSwarm, SnapshotTrim } from '../snapshot-types.ts'
 import { fetchSnapshot } from './api.ts'
 import type { UseSessions } from './context.ts'
 import {
@@ -23,6 +25,7 @@ import {
   chipLabelKey,
   clockTime,
   countsLine,
+  currentLine,
   deliveryFailure,
   memberRoleKey,
   memberStateKey,
@@ -46,8 +49,6 @@ export const POLL_INTERVAL_MS = 2_000
 export interface SwarmPanelInjected {
   /** Translator bound to this plugin's namespace by the browser half itself. */
   readonly translate: SwarmTranslate
-  /** Navigate the main column to another conversation, when the shell offers it. */
-  readonly openSession?: (sessionId: string) => void
 }
 
 /** Props the panel is composed with: the injected face plus framework seats. */
@@ -73,10 +74,16 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    // No conversation to ask about yet: wait for the shell to name one rather
+    // than reading something else.
+    if (scoped === undefined) {
+      setState({ kind: 'loading' })
+      return
+    }
     setState({ kind: 'loading' })
     return startPolling({
       interval: POLL_INTERVAL_MS,
-      read: signal => fetchSnapshot(scoped === undefined ? { signal } : { sessionId: scoped, signal }),
+      read: signal => fetchSnapshot({ sessionId: scoped, signal }),
       apply: outcome => { setState(previous => mergeOutcome(previous, outcome)) },
       visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
       onVisible: subscribeVisibility,
@@ -94,7 +101,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
     else if (state.kind === 'error') nodes.push(errorState(state.message, t, retry))
     else nodes.push(loadingState(t))
   } else if (body.swarm === null) {
-    nodes.push(...emptyState(body, t, props.openSession))
+    nodes.push(emptyState(t))
   } else {
     nodes.push(...swarmState(body, body.swarm, t))
   }
@@ -142,43 +149,11 @@ function errorState(message: string, t: SwarmTranslate, retry: () => void): Reac
   )
 }
 
-/** No swarm in this conversation: the start hint and, when there is one, the other conversations. */
-function emptyState(
-  body: SnapshotBody,
-  t: SwarmTranslate,
-  openSession: ((sessionId: string) => void) | undefined,
-): unknown[] {
-  const nodes: unknown[] = [
-    h('div', { className: 'sb-emptyState', key: 'empty' },
-      h('h1', { className: 'sb-title' }, t('emptyTitle')),
-      h('p', { className: 'sb-task' }, t('emptyBody', { command: '/swarm <task>' })),
-    ),
-  ]
-  if (body.others.length > 0) nodes.push(othersState(body.others, t, openSession))
-  nodes.push(footState(body, t))
-  return nodes
-}
-
-/** Other conversations that do have a swarm. */
-function othersState(
-  others: readonly SnapshotSummary[],
-  t: SwarmTranslate,
-  openSession: ((sessionId: string) => void) | undefined,
-): ReactElement {
-  return h('section', { className: 'sb-others', key: 'others' },
-    h('h2', { className: 'sb-subhead' }, t('othersTitle')),
-    h('ul', { className: 'sb-othersList' }, ...others.map(other => h('li',
-      { className: 'sb-other', key: other.coordinatorSessionId },
-      h('span', { className: 'sb-name', title: other.title }, other.title),
-      h('span', { className: 'sb-role' }, t('othersRow', { members: other.members, running: other.running })),
-      openSession === undefined
-        ? null
-        : h('button', {
-          className: 'sb-button',
-          type: 'button',
-          onClick: () => { openSession(other.coordinatorSessionId) },
-        }, t('open')),
-    ))),
+/** No swarm in this conversation: the start hint. */
+function emptyState(t: SwarmTranslate): ReactElement {
+  return h('div', { className: 'sb-emptyState', key: 'empty' },
+    h('h1', { className: 'sb-title' }, t('emptyTitle')),
+    h('p', { className: 'sb-task' }, t('emptyBody', { command: '/swarm <task>' })),
   )
 }
 
@@ -187,6 +162,7 @@ function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate)
   const chip = statusChip(swarm)
   const title = titleOf(swarm, t)
   const task = taskOf(swarm, t)
+  const now = body.generatedAt
   const nodes: unknown[] = [
     h('header', { className: 'sb-head', key: 'head' },
       h('div', { className: 'sb-titleRow' },
@@ -204,9 +180,10 @@ function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate)
       key: 'running',
       'data-idle': swarm.running.length === 0 ? 'true' : undefined,
     }, runningLine(swarm, t)),
+    body.trim === null ? null : trimNote(body.trim, t),
     h('ul', { className: 'sb-members', key: 'members' },
       coordinatorRow(swarm, t),
-      ...swarm.members.map(member => memberRow(member, t)),
+      ...swarm.members.map(member => memberRow(member, now, t)),
     ),
     boardState(body, swarm, t),
   ]
@@ -219,6 +196,14 @@ function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate)
   }
   nodes.push(footState(body, t))
   return nodes
+}
+
+/** How much the byte budget cut out of this response. */
+function trimNote(trim: SnapshotTrim, t: SwarmTranslate): ReactElement {
+  return h('p', { className: 'sb-note', key: 'trimmed' }, t('trimmed', {
+    posts: trim.droppedPosts,
+    text: trim.textChars,
+  }))
 }
 
 /** The coordinator's own row, read from the conversation the reader is in. */
@@ -234,9 +219,10 @@ function coordinatorRow(swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
   )
 }
 
-/** One member: name, role, state, its brief as secondary detail, and its session. */
-function memberRow(member: SnapshotMember, t: SwarmTranslate): ReactElement {
+/** One member: name, role, state, what it is doing now, its brief, its session. */
+function memberRow(member: SnapshotMember, now: number, t: SwarmTranslate): ReactElement {
   const brief = briefOf(member, t)
+  const current = currentLine(member.current, now, t)
   return h('li', { className: 'sb-member', key: member.name, 'data-state': member.state },
     h('div', { className: 'sb-memberHead' },
       h('span', { className: 'sb-name' }, `@${member.name}`),
@@ -248,6 +234,15 @@ function memberRow(member: SnapshotMember, t: SwarmTranslate): ReactElement {
         title: member.activity === 'unknown' ? t('stateUnknown') : undefined,
       }, t(memberStateKey(member.state))),
     ),
+    // What the member is doing now is the row's primary line; its brief is
+    // standing context underneath.
+    current === undefined
+      ? null
+      : h('p', {
+        className: 'sb-current',
+        'data-kind': member.current?.kind,
+        title: member.current?.kind === 'message' ? member.current.snippet : undefined,
+      }, current),
     h('p', {
       className: 'sb-brief',
       title: member.briefTruncated && !member.briefRecovered ? brief : undefined,
@@ -264,6 +259,9 @@ function memberRow(member: SnapshotMember, t: SwarmTranslate): ReactElement {
 function boardState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
   const posts = [...swarm.posts].reverse()
   const nodes: unknown[] = [h('h2', { className: 'sb-subhead', key: 'subhead' }, t('board'))]
+  if (swarm.boardFromSession) {
+    nodes.push(h('p', { className: 'sb-note', key: 'rebuilt' }, t('boardRebuilt')))
+  }
   if (swarm.board.dropped > 0) {
     nodes.push(h('p', { className: 'sb-note', key: 'held' }, t('boardHeld', {
       first: swarm.board.heldFirst,

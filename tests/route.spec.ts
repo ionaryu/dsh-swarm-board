@@ -90,10 +90,10 @@ describe('registerSwarmRoute', () => {
     const { status, body } = await read(built, `${SWARM_ROUTE}/snapshot?sessionId=coordinator`)
     expect(status).toBe(200)
     expect(body.ok).toBe(true)
-    const value = body.value as { swarm: unknown; scope: string; viewer: unknown }
+    const value = body.value as { swarm: unknown; viewer: unknown; trim: unknown }
     expect(value.swarm).toBeNull()
-    expect(value.scope).toBe('conversation')
     expect(value.viewer).toEqual({ sessionId: 'coordinator', role: 'outside' })
+    expect(value.trim).toBeNull()
   })
 
   it('answers the coordinator session with its swarm', async () => {
@@ -147,22 +147,23 @@ describe('registerSwarmRoute', () => {
     expect(body).toEqual({ ok: false, error: 'unknown route' })
   })
 
-  it('serves the cross-conversation view', async () => {
+  it('refuses a request that does not name a conversation', async () => {
     const built = build()
     built.store.create({ title: 'Elsewhere', task: 't', coordinatorId: 'other', provider: 'spawn' })
     registerSwarmRoute(built.runtime)
-    const { status, body } = await read(built, `${SWARM_ROUTE}/snapshot?view=all`)
-    expect(status).toBe(200)
-    const value = body.value as { swarm: unknown; scope: string; others: Array<{ title: string }> }
-    expect(value.swarm).toBeNull()
-    expect(value.scope).toBe('all')
-    expect(value.others.map(other => other.title)).toEqual(['Elsewhere'])
+    // The old parameterless enumeration is gone: without an id there is nothing
+    // to read and no list to leak.
+    for (const path of [`${SWARM_ROUTE}/snapshot`, `${SWARM_ROUTE}/snapshot?view=all`]) {
+      const { status, body } = await read(built, path)
+      expect(status).toBe(400)
+      expect(body).toEqual({ ok: false, error: 'sessionId is required' })
+    }
   })
 
   it('answers 500 without leaking detail when the projection throws', async () => {
     const built = build({ now: () => { throw new Error('clock unavailable') } })
     registerSwarmRoute(built.runtime)
-    const { status, body } = await read(built, `${SWARM_ROUTE}/snapshot?view=all`)
+    const { status, body } = await read(built, `${SWARM_ROUTE}/snapshot?sessionId=coordinator`)
     expect(status).toBe(500)
     expect(body).toEqual({ ok: false, error: 'snapshot failed' })
     expect(built.warnings.join('\n')).toContain('clock unavailable')

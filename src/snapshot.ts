@@ -1,13 +1,13 @@
 /**
- * Projection from the live store to the panel's read body.
+ * Projection from the live store and the session log to the panel's read body.
  *
- * One pure view builder plus the two cached catalog readers the route needs:
- * member activity (bounded by a short TTL so several tabs do not each read the
- * catalog) and catalog-only recovery for a conversation whose record was lost
- * to a reload. Nothing here knows about HTTP.
+ * One view builder, the cached catalog readers the route needs, and the byte
+ * budget that keeps a maximal request inside the response limit. Nothing here
+ * knows about HTTP.
  * @module dsh-swarm-board/snapshot
  */
 
+import { TtlLruCache } from './lru.ts'
 import { COORDINATOR_NAME } from './mentions.ts'
 import { clip, effectiveState, type StatusReport } from './prompt.ts'
 import {
@@ -18,16 +18,18 @@ import {
   recoverFromRoot,
   type SwarmRuntime,
 } from './runtime.ts'
+import type { SessionFacts } from './sessions.ts'
 import type { BoardPost, DeliveryOutcome, Swarm, SwarmMember, UnreadableBranch } from './types.ts'
 import type {
   SnapshotBoard,
   SnapshotBody,
   SnapshotCounts,
+  SnapshotCurrent,
   SnapshotDelivery,
   SnapshotMember,
   SnapshotPost,
-  SnapshotSummary,
   SnapshotSwarm,
+  SnapshotTrim,
   SnapshotUnreadable,
   SnapshotViewer,
 } from './snapshot-types.ts'
@@ -38,12 +40,14 @@ export const DEFAULT_POSTS = 50
 export const DEFAULT_TEXT_CHARS = 800
 /** Longest member brief one read includes unless the caller asks otherwise. */
 export const DEFAULT_BRIEF_CHARS = 320
-/** Other conversations one cross-conversation read lists. */
-export const OTHERS_LIMIT = 5
 /** How long one catalog activity read is reused. */
 export const ACTIVITY_TTL_MS = 1_000
 /** How long one failed recovery attempt is remembered. */
 export const RECOVERY_TTL_MS = 5_000
+/** Most swarms or conversations one route cache keeps. */
+export const ROUTE_CACHE_LIMIT = 32
+/** Cap on the serialized body, before the route writes it. */
+export const BODY_BUDGET_BYTES = 256 * 1024
 
 /** Members and text bounds one read applies. */
 export interface SwarmViewOptions {
@@ -59,20 +63,28 @@ export interface SwarmViewOptions {
 
 /** What to project for one request. */
 export interface SnapshotQuery {
-  /** Conversation the panel is showing; absent for the cross-conversation view. */
-  readonly sessionId?: string
-  readonly view: 'conversation' | 'all'
+  /** Conversation the panel is showing; required. */
+  readonly sessionId: string
   readonly posts: number
   readonly textChars: number
   readonly briefChars: number
 }
 
-/** The catalog reads one request needs, cached by the caller. */
+/** Everything one request needs from outside the store. */
 export interface SnapshotDeps {
   /** Current activity for one swarm's members. */
   readonly readActivity: (swarm: Swarm) => Promise<StatusReport>
   /** Rebuild one conversation's swarm from the catalog when the store lost it. */
   readonly recover: (rootId: string) => Promise<Swarm | undefined>
+  /** Session-log facts: live activity, goals, and a rebuilt board. */
+  readonly facts: SessionFacts
+}
+
+/** Session-log facts one view uses, keyed by session id. */
+export interface ViewFacts {
+  readonly current?: ReadonlyMap<string, SnapshotCurrent | null>
+  readonly goals?: ReadonlyMap<string, string>
+  readonly board?: readonly BoardPost[]
 }
 
 /** A rejected request, named so the route can answer 400 without guessing. */
@@ -86,14 +98,12 @@ export interface SnapshotQueryError {
  * @returns the query, or the message the route answers 400 with.
  */
 export function parseSnapshotQuery(url: URL): SnapshotQuery | SnapshotQueryError {
-  const view = url.searchParams.get('view')
-  if (view !== null && view !== 'all') return { error: 'view must be "all" when present' }
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  if (sessionId !== '' && (sessionId.length > 200 || /\s/.test(sessionId))) {
+  // No default and no enumeration: the panel always names one conversation, and
+  // this route never lists what else this process holds.
+  if (sessionId === '') return { error: 'sessionId is required' }
+  if (sessionId.length > 200 || /\s/.test(sessionId)) {
     return { error: 'sessionId must be 1-200 characters without whitespace' }
-  }
-  if (view === 'all' && sessionId !== '') {
-    return { error: 'view=all cannot be combined with sessionId' }
   }
   const posts = integerParam(url, 'posts', DEFAULT_POSTS, 0, 200)
   if ('error' in posts) return posts
@@ -101,13 +111,7 @@ export function parseSnapshotQuery(url: URL): SnapshotQuery | SnapshotQueryError
   if ('error' in text) return text
   const brief = integerParam(url, 'brief', DEFAULT_BRIEF_CHARS, 40, 2000)
   if ('error' in brief) return brief
-  return {
-    ...(sessionId === '' ? {} : { sessionId }),
-    view: view === 'all' || sessionId === '' ? 'all' : 'conversation',
-    posts: posts.value,
-    textChars: text.value,
-    briefChars: brief.value,
-  }
+  return { sessionId, posts: posts.value, textChars: text.value, briefChars: brief.value }
 }
 
 /** One bounded integer parameter, rejecting anything that is not a plain integer. */
@@ -130,19 +134,18 @@ function integerParam(
  * Build the activity reader one route keeps for its own lifetime.
  * @param runtime - services the catalog read needs.
  * @param ttlMs - how long one answer is reused.
- * @returns the reader, holding its cache privately.
+ * @returns the reader, holding its bounded cache privately.
  */
 export function createActivityReader(
   runtime: SwarmRuntime,
   ttlMs: number = ACTIVITY_TTL_MS,
 ): (swarm: Swarm) => Promise<StatusReport> {
-  const cache = new Map<string, { at: number; report: StatusReport }>()
+  const cache = new TtlLruCache<string, StatusReport>(ROUTE_CACHE_LIMIT, ttlMs)
   return async (swarm) => {
     const hit = cache.get(swarm.coordinatorId)
-    const now = Date.now()
-    if (hit !== undefined && hit.at + ttlMs > now) return hit.report
+    if (hit !== undefined) return hit.value
     const report = await memberActivity(runtime, swarm)
-    cache.set(swarm.coordinatorId, { at: now, report })
+    cache.set(swarm.coordinatorId, report)
     return report
   }
 }
@@ -160,13 +163,12 @@ export function createRecoverer(
   runtime: SwarmRuntime,
   ttlMs: number = RECOVERY_TTL_MS,
 ): (rootId: string) => Promise<Swarm | undefined> {
-  const cache = new Map<string, { at: number; swarm: Swarm | undefined }>()
+  const cache = new TtlLruCache<string, Swarm | undefined>(ROUTE_CACHE_LIMIT, ttlMs)
   return async (rootId) => {
     const hit = cache.get(rootId)
-    const now = Date.now()
-    if (hit !== undefined && hit.at + ttlMs > now) return hit.swarm
+    if (hit !== undefined) return hit.value
     const swarm = await recoverFromRoot(runtime, rootId)
-    cache.set(rootId, { at: now, swarm })
+    cache.set(rootId, swarm)
     return swarm
   }
 }
@@ -175,7 +177,7 @@ export function createRecoverer(
  * Project one read of the store into the panel's body.
  * @param runtime - services, store and configuration.
  * @param query - parsed request parameters.
- * @param deps - the cached catalog reads for this request.
+ * @param deps - the cached reads for this request.
  * @returns the body the route serializes.
  */
 export async function readSnapshot(
@@ -184,37 +186,124 @@ export async function readSnapshot(
   deps: SnapshotDeps,
 ): Promise<SnapshotBody> {
   const requested = query.sessionId
-  let swarm = requested === undefined ? undefined : runtime.store.for(requested)
-  // A record lost to a reload is rebuilt from the catalog, the same way the
-  // tools recover it; a member's own session id resolves to no root and is
-  // left alone by the recoverer.
-  if (swarm === undefined && requested !== undefined && query.view === 'conversation') {
-    swarm = await deps.recover(requested)
+  let swarm = runtime.store.for(requested)
+  if (swarm === undefined) {
+    // A member's own session resolves to the coordinator root first, so a panel
+    // opened on a member's session recovers the swarm instead of nothing.
+    const rootId = await settle(deps.facts.root(requested), requested)
+    swarm = await deps.recover(rootId)
   }
-  if (query.view === 'all' || swarm === undefined) {
-    return {
-      v: 1,
-      generatedAt: runtime.store.now(),
-      scope: query.view,
-      viewer: viewerOf(undefined, requested),
-      swarm: null,
-      others: await summarizeOthers(runtime, deps, requested),
-    }
+  const generatedAt = runtime.store.now()
+  if (swarm === undefined) {
+    return { v: 1, generatedAt, viewer: viewerOf(undefined, requested), swarm: null, trim: null }
   }
   const report = await deps.readActivity(swarm)
+  const facts = await gatherFacts(runtime, swarm, deps.facts)
+  const fitted = fitBudget(swarm, report, facts, {
+    posts: query.posts,
+    textChars: query.textChars,
+    briefChars: query.briefChars,
+    boardLimit: runtime.config.boardLimit,
+  })
   return {
     v: 1,
-    generatedAt: runtime.store.now(),
-    scope: 'conversation',
+    generatedAt,
     viewer: viewerOf(swarm, requested),
-    swarm: buildSwarmView(swarm, report, {
-      posts: query.posts,
-      textChars: query.textChars,
-      briefChars: query.briefChars,
-      boardLimit: runtime.config.boardLimit,
-    }),
-    others: [],
+    swarm: fitted.view,
+    trim: fitted.trim,
   }
+}
+
+/** Read every session-log fact one view needs, in parallel and without failing. */
+async function gatherFacts(
+  runtime: SwarmRuntime,
+  swarm: Swarm,
+  facts: SessionFacts,
+): Promise<ViewFacts> {
+  const live = [...swarm.members.values()].filter(member => member.state !== 'killed')
+  const currents = new Map<string, SnapshotCurrent | null>()
+  const goals = new Map<string, string>()
+  await Promise.all(live.map(async (member) => {
+    currents.set(member.sessionId, await settle(facts.current(member.sessionId), null))
+    if (member.brief !== RECOVERED_BRIEF) return
+    const goal = await settle(facts.goal(member.sessionId), undefined)
+    if (goal !== undefined) goals.set(member.sessionId, goal)
+  }))
+  // The board is rebuilt only for a swarm whose record was rebuilt: a live
+  // swarm with an empty board is telling the truth, and the conversation's log
+  // may still hold posts from an earlier swarm in the same conversation.
+  const board = swarm.recovered && swarm.posts.length === 0
+    ? await settle(facts.board(swarm.coordinatorId, runtime.config.boardLimit), undefined)
+    : undefined
+  return {
+    current: currents,
+    goals,
+    ...(board === undefined ? {} : { board }),
+  }
+}
+
+/**
+ * Await one optional fact, folding any failure into its fallback.
+ *
+ * The panel is a read-only view: a session-log read that throws must cost that
+ * one line, never the whole body.
+ * @param reading - the pending fact.
+ * @param fallback - value to use when the read fails.
+ * @returns the fact, or the fallback.
+ */
+async function settle<T>(reading: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await reading
+  } catch {
+    return fallback
+  }
+}
+
+/** One fitted view and how it was cut. */
+interface Fitted {
+  readonly view: SnapshotSwarm
+  readonly trim: SnapshotTrim | null
+}
+
+/**
+ * Build the view, cutting it until it fits the response budget.
+ *
+ * The ladder drops posts first, then per-post text, then briefs; a request that
+ * already fits is returned untouched and reports no trim.
+ */
+function fitBudget(
+  swarm: Swarm,
+  report: StatusReport,
+  facts: ViewFacts,
+  requested: SwarmViewOptions,
+): Fitted {
+  let options = requested
+  let view = buildSwarmView(swarm, report, options, facts)
+  const fullWindow = view.posts.length
+  for (let step = 0; step < 32 && byteSize(view) > BODY_BUDGET_BYTES; step += 1) {
+    if (options.posts > 0) options = { ...options, posts: Math.floor(options.posts / 2) }
+    else if (options.textChars > 100) options = { ...options, textChars: Math.floor(options.textChars / 2) }
+    else if (options.briefChars > 80) options = { ...options, briefChars: Math.floor(options.briefChars / 2) }
+    else break
+    view = buildSwarmView(swarm, report, options, facts)
+  }
+  const trimmed = options.posts !== requested.posts
+    || options.textChars !== requested.textChars
+    || options.briefChars !== requested.briefChars
+  if (!trimmed) return { view, trim: null }
+  return {
+    view,
+    trim: {
+      droppedPosts: Math.max(0, fullWindow - view.posts.length),
+      textChars: options.textChars,
+      briefChars: options.briefChars,
+    },
+  }
+}
+
+/** Serialized size of one view, in UTF-8 bytes, with room for the envelope. */
+function byteSize(view: SnapshotSwarm): number {
+  return Buffer.byteLength(JSON.stringify(view), 'utf8') + 512
 }
 
 /**
@@ -222,16 +311,22 @@ export async function readSnapshot(
  * @param swarm - the swarm to project.
  * @param report - its current member activity.
  * @param options - text and window bounds.
+ * @param facts - session-log facts to fold in.
  * @returns the wire view.
  */
 export function buildSwarmView(
   swarm: Swarm,
   report: StatusReport,
   options: SwarmViewOptions,
+  facts: ViewFacts = {},
 ): SnapshotSwarm {
-  const members = [...swarm.members.values()].map(member => memberView(member, report, options.briefChars))
-  const board = boardView(swarm, options.boardLimit)
-  const held = options.posts === 0 ? [] : swarm.posts.slice(-options.posts)
+  const members = [...swarm.members.values()]
+    .map(member => memberView(member, report, options.briefChars, facts))
+  // A swarm whose store lost its posts reports the board rebuilt from the log.
+  const rebuilt = swarm.posts.length === 0 && facts.board !== undefined && facts.board.length > 0
+  const source: readonly BoardPost[] = rebuilt ? facts.board ?? [] : swarm.posts
+  const board = boardView(swarm, source, rebuilt, options.boardLimit)
+  const held = options.posts === 0 ? [] : source.slice(-options.posts)
   const posts = held.map(post => postView(post, options.textChars))
   return {
     title: swarm.title,
@@ -243,6 +338,7 @@ export function buildSwarmView(
     // with its own localized copy instead of printing a parenthetical.
     recoveredTitle: swarm.title === RECOVERED_TITLE,
     recoveredTask: swarm.task === RECOVERED_TASK,
+    boardFromSession: rebuilt,
     createdAt: swarm.createdAt,
     coordinator: {
       sessionId: swarm.coordinatorId,
@@ -258,10 +354,18 @@ export function buildSwarmView(
   }
 }
 
-/** Project one member, bounding its brief. */
-function memberView(member: SwarmMember, report: StatusReport, briefChars: number): SnapshotMember {
+/** Project one member: state, brief (store or session), and live activity. */
+function memberView(
+  member: SwarmMember,
+  report: StatusReport,
+  briefChars: number,
+  facts: ViewFacts,
+): SnapshotMember {
   const activity = report.activity.get(member.sessionId) ?? 'unknown'
-  const brief = clip(member.brief, briefChars)
+  const recoveredBrief = member.brief === RECOVERED_BRIEF
+  const goal = recoveredBrief ? facts.goals?.get(member.sessionId) : undefined
+  const briefSource = goal ?? member.brief
+  const brief = clip(briefSource, briefChars)
   return {
     name: member.name,
     role: member.role,
@@ -269,19 +373,21 @@ function memberView(member: SwarmMember, report: StatusReport, briefChars: numbe
     activity,
     sessionId: member.sessionId,
     brief,
-    briefTruncated: brief !== member.brief,
-    briefRecovered: member.brief === RECOVERED_BRIEF,
+    briefTruncated: brief !== briefSource,
+    briefRecovered: recoveredBrief && goal === undefined,
+    briefFromSession: goal !== undefined,
+    current: facts.current?.get(member.sessionId) ?? null,
     createdAt: member.createdAt,
   }
 }
 
-/** Project the retained board window. */
-function boardView(swarm: Swarm, limit: number): SnapshotBoard {
+/** Project the board window, from the store or from a rebuild. */
+function boardView(swarm: Swarm, source: readonly BoardPost[], rebuilt: boolean, limit: number): SnapshotBoard {
   return {
-    written: swarm.nextSeq - 1,
-    heldFirst: swarm.posts[0]?.seq ?? 0,
-    heldLast: swarm.posts[swarm.posts.length - 1]?.seq ?? 0,
-    dropped: swarm.droppedPosts,
+    written: rebuilt ? source.length : swarm.nextSeq - 1,
+    heldFirst: source[0]?.seq ?? 0,
+    heldLast: source[source.length - 1]?.seq ?? 0,
+    dropped: rebuilt ? 0 : swarm.droppedPosts,
     limit,
   }
 }
@@ -347,44 +453,11 @@ function countsView(
 }
 
 /** Who is reading one conversation. */
-function viewerOf(swarm: Swarm | undefined, sessionId: string | undefined): SnapshotViewer {
-  if (sessionId === undefined) return { role: 'outside' }
+function viewerOf(swarm: Swarm | undefined, sessionId: string): SnapshotViewer {
   if (swarm === undefined) return { sessionId, role: 'outside' }
   if (swarm.coordinatorId === sessionId) return { sessionId, role: 'coordinator' }
   for (const member of swarm.members.values()) {
     if (member.sessionId === sessionId) return { sessionId, role: 'member', member: member.name }
   }
   return { sessionId, role: 'outside' }
-}
-
-/** Other swarms this process holds, most recently active first. */
-async function summarizeOthers(
-  runtime: SwarmRuntime,
-  deps: SnapshotDeps,
-  exclude: string | undefined,
-): Promise<SnapshotSummary[]> {
-  const selected = runtime.store.swarms()
-    .filter(swarm => swarm.coordinatorId !== exclude)
-    .map(swarm => ({ swarm, updatedAt: lastActivityAt(swarm) }))
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, OTHERS_LIMIT)
-  return await Promise.all(selected.map(async ({ swarm, updatedAt }) => {
-    const report = await deps.readActivity(swarm)
-    const members = [...swarm.members.values()]
-    return {
-      title: swarm.title,
-      coordinatorSessionId: swarm.coordinatorId,
-      status: swarm.closed ? 'closed' : 'active',
-      recovered: swarm.recovered,
-      members: members.length,
-      running: members.filter(member =>
-        effectiveState(member, report.activity.get(member.sessionId) ?? 'unknown') === 'running').length,
-      updatedAt,
-    }
-  }))
-}
-
-/** The newest thing this swarm did. */
-function lastActivityAt(swarm: Swarm): number {
-  return swarm.posts[swarm.posts.length - 1]?.time ?? swarm.createdAt
 }

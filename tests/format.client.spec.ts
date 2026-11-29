@@ -10,6 +10,7 @@ import {
   chipLabelKey,
   clockTime,
   countsLine,
+  currentLine,
   deliveryFailure,
   memberRoleKey,
   memberStateKey,
@@ -36,6 +37,7 @@ function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm {
     recovered: false,
     recoveredTitle: false,
     recoveredTask: false,
+    boardFromSession: false,
     createdAt: 1,
     coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running' },
     board: { written: 0, heldFirst: 0, heldLast: 0, dropped: 0, limit: 200 },
@@ -104,10 +106,35 @@ describe('recovered copy', () => {
       brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
       briefTruncated: false,
       briefRecovered: true,
+      briefFromSession: false,
+      current: null,
       createdAt: 1,
     }
     expect(briefOf(recovered, EN)).toBe('This member was recovered after a reload, so its brief is gone.')
     expect(briefOf({ ...recovered, brief: 'Own the parser', briefRecovered: false }, EN)).toBe('Own the parser')
+  })
+})
+
+describe('live activity line', () => {
+  const NOW = 10_000_000
+
+  it('words a tool, a message and idle in both languages', () => {
+    expect(currentLine({ kind: 'tool', label: 'swarm_read', snippet: '', at: NOW }, NOW, EN))
+      .toBe('Running swarm_read')
+    expect(currentLine({ kind: 'message', label: '', snippet: 'checking the parser', at: NOW }, NOW, EN))
+      .toBe('Said: checking the parser')
+    expect(currentLine({ kind: 'idle', label: '', snippet: '', at: NOW - 120_000 }, NOW, EN))
+      .toBe('Idle since 2m')
+    expect(currentLine({ kind: 'tool', label: 'swarm_read', snippet: '', at: NOW }, NOW, KO))
+      .toBe('swarm_read 실행 중')
+    expect(currentLine({ kind: 'idle', label: '', snippet: '', at: NOW - 120_000 }, NOW, KO))
+      .toBe('2분 전부터 대기 중')
+  })
+
+  it('says nothing without facts', () => {
+    expect(currentLine(null, NOW, EN)).toBeUndefined()
+    expect(currentLine({ kind: 'tool', label: '', snippet: '', at: NOW }, NOW, EN)).toBeUndefined()
+    expect(currentLine({ kind: 'message', label: '', snippet: '', at: NOW }, NOW, EN)).toBeUndefined()
   })
 })
 

@@ -11,10 +11,9 @@ import { startPolling } from '../src/client/poll.ts'
 const EMPTY_BODY: SnapshotBody = {
   v: 1,
   generatedAt: 0,
-  scope: 'all',
-  viewer: { role: 'outside' },
+  viewer: { sessionId: 'coordinator', role: 'outside' },
   swarm: null,
-  others: [],
+  trim: null,
 }
 
 const OK: SnapshotOutcome = { kind: 'ok', value: EMPTY_BODY }

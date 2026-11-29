@@ -21,10 +21,26 @@ export type SnapshotRole = 'worker' | 'verifier' | 'monitor'
 /** Why a catalog branch could not be described. */
 export type SnapshotUnreadableReason = 'corrupt' | 'unsupported' | 'unavailable'
 
+/**
+ * What one member is doing right now, read from its own session log.
+ *
+ * `label` carries a tool name, `snippet` the head of the last assistant text,
+ * and `at` the time of the event the state came from. The panel supplies the
+ * words around them.
+ */
+export interface SnapshotCurrent {
+  readonly kind: 'tool' | 'message' | 'idle'
+  /** Tool name for `kind: 'tool'`; empty otherwise. */
+  readonly label: string
+  /** Assistant text head for `kind: 'message'`; empty otherwise. */
+  readonly snippet: string
+  /** Event time in epoch milliseconds. */
+  readonly at: number
+}
+
 /** Who is reading this conversation: its coordinator, one of its members, or neither. */
 export interface SnapshotViewer {
-  /** Session the panel asked about; absent in the cross-conversation view. */
-  readonly sessionId?: string
+  readonly sessionId: string
   readonly role: 'coordinator' | 'member' | 'outside'
   /** Board name of the member, when `role` is `member`. */
   readonly member?: string
@@ -39,7 +55,7 @@ export interface SnapshotDelivery {
   readonly reason?: string
 }
 
-/** One member, with its brief bounded for the wire. */
+/** One member, with its brief bounded for the wire and its live activity. */
 export interface SnapshotMember {
   readonly name: string
   readonly role: SnapshotRole
@@ -51,6 +67,10 @@ export interface SnapshotMember {
   readonly briefTruncated: boolean
   /** The brief is the recovery placeholder: the original was lost with the store. */
   readonly briefRecovered: boolean
+  /** The brief was rebuilt from the member session's first user message. */
+  readonly briefFromSession: boolean
+  /** What the member is doing now, or null when its session could not be read. */
+  readonly current: SnapshotCurrent | null
   readonly createdAt: number
 }
 
@@ -76,7 +96,7 @@ export interface SnapshotUnreadable {
 
 /** The retained board window and what the board limit dropped. */
 export interface SnapshotBoard {
-  /** Posts this swarm ever wrote. */
+  /** Posts this board reports: held by the store, or rebuilt from the session log. */
   readonly written: number
   /** Sequence of the oldest held post; 0 when nothing is held. */
   readonly heldFirst: number
@@ -116,6 +136,8 @@ export interface SnapshotSwarm {
   readonly recoveredTitle: boolean
   /** The task text is the recovery placeholder. */
   readonly recoveredTask: boolean
+  /** The board was rebuilt from the coordinator session's log, not the store. */
+  readonly boardFromSession: boolean
   readonly createdAt: number
   readonly coordinator: {
     readonly sessionId: string
@@ -133,25 +155,22 @@ export interface SnapshotSwarm {
   readonly unreadable: readonly SnapshotUnreadable[]
 }
 
-/** One other conversation with a swarm, for the panel's fallback list. */
-export interface SnapshotSummary {
-  readonly title: string
-  readonly coordinatorSessionId: string
-  readonly status: SnapshotStatus
-  readonly recovered: boolean
-  readonly members: number
-  readonly running: number
-  /** Last board post, or the swarm's creation time. */
-  readonly updatedAt: number
+/** How far the response had to be cut to stay inside the byte budget. */
+export interface SnapshotTrim {
+  /** Posts the requested window lost. */
+  readonly droppedPosts: number
+  /** Per-post text bound that was applied. */
+  readonly textChars: number
+  /** Per-member brief bound that was applied. */
+  readonly briefChars: number
 }
 
 /** One answer of `GET /__dsh-swarm-board/snapshot`. */
 export interface SnapshotBody {
   readonly v: 1
   readonly generatedAt: number
-  readonly scope: 'conversation' | 'all'
   readonly viewer: SnapshotViewer
   readonly swarm: SnapshotSwarm | null
-  /** Other swarms this process holds; non-empty only when `swarm` is null. */
-  readonly others: readonly SnapshotSummary[]
+  /** Set only when the response was cut to fit the byte budget. */
+  readonly trim: SnapshotTrim | null
 }

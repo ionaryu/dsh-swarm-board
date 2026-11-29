@@ -5,7 +5,7 @@
  * @module dsh-swarm-board/client/format
  */
 
-import type { SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
+import type { SnapshotCurrent, SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
 import type { SwarmKey, SwarmTranslate } from './locales.ts'
 
 /**
@@ -39,6 +39,32 @@ export function taskOf(swarm: SnapshotSwarm, t: SwarmTranslate): string {
  */
 export function briefOf(member: SnapshotSwarm['members'][number], t: SwarmTranslate): string {
   return member.briefRecovered ? t('briefUnavailable') : member.brief
+}
+
+/**
+ * The member's primary line: what it is doing right now.
+ *
+ * The host sends the bare facts — a tool name, the head of the last assistant
+ * text, or the time the last turn ended — and the words around them live here.
+ * @param current - the member's live activity, or null when unreadable.
+ * @param now - current time in epoch milliseconds.
+ * @param t - translate function.
+ * @returns the line, or `undefined` when there is nothing to say.
+ */
+export function currentLine(
+  current: SnapshotCurrent | null,
+  now: number,
+  t: SwarmTranslate,
+): string | undefined {
+  if (current === null) return undefined
+  switch (current.kind) {
+    case 'tool':
+      return current.label === '' ? undefined : t('currentTool', { tool: current.label })
+    case 'message':
+      return current.snippet === '' ? undefined : t('currentSaid', { text: current.snippet })
+    case 'idle':
+      return t('currentIdle', { time: relativeTime(current.at, now, t) })
+  }
 }
 
 /** Which status chip the header shows. */

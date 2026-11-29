@@ -137,8 +137,8 @@ function byClass(node: unknown, name: string): Element | undefined {
 const BODY: SnapshotBody = {
   v: 1,
   generatedAt: 1_700_000_000_000,
-  scope: 'conversation',
   viewer: { sessionId: 'coordinator', role: 'coordinator' },
+  trim: null,
   swarm: {
     title: '(recovered swarm)',
     task: '(task text unavailable after reload)',
@@ -147,6 +147,7 @@ const BODY: SnapshotBody = {
     recovered: true,
     recoveredTitle: true,
     recoveredTask: true,
+    boardFromSession: true,
     createdAt: 1_699_999_000_000,
     coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'inactive' },
     board: { written: 2, heldFirst: 1, heldLast: 2, dropped: 0, limit: 200 },
@@ -166,6 +167,9 @@ const BODY: SnapshotBody = {
       brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
       briefTruncated: false,
       briefRecovered: true,
+      briefFromSession: false,
+      // The member's live activity is the row's primary line.
+      current: { kind: 'tool', label: 'swarm_read', snippet: '', at: 1_699_999_950_000 },
       createdAt: 1_699_999_500_000,
     }],
     posts: [
@@ -195,7 +199,6 @@ const BODY: SnapshotBody = {
     ],
     unreadable: [],
   },
-  others: [],
 }
 
 /** The Session list the panel reads: one row holds the main view. */
@@ -290,10 +293,14 @@ describe('the built browser half', () => {
     expect(text).toContain('@parser')
     expect(text).toContain('Worker')
     expect(text).toContain('Waiting')
+    // The member's live activity is the primary line, before its standing brief.
+    expect(text).toContain('Running swarm_read')
+    expect(text.indexOf('Running swarm_read')).toBeLessThan(text.indexOf('Goal'))
     expect(text).toContain('Goal')
     expect(text).toContain('This member was recovered after a reload')
     expect(text).toContain('session child-1-')
     expect(text).toContain('Board')
+    expect(text).toContain('Rebuilt from the session log')
     expect(text).toContain('start the parser work')
     expect(text).toContain('not delivered: @docs')
     expect(text).toContain('NOT_CONTINUABLE')

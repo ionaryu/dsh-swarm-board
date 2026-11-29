@@ -2,7 +2,7 @@
  * Registration tests for the browser half: the sidebar row and the panel share
  * one id, both leave with the fiber, and the dictionaries are effects.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { apply, inject, name, PANEL_ID, PANEL_ORDER } from '../src/client/index.ts'
 import type { ClientContext, SlotOptions } from '../src/client/context.ts'
 import { NS } from '../src/client/locales.ts'
@@ -38,7 +38,6 @@ function fakeLocale() {
 /** A client context that records slots, effects and service reads. */
 function fakeContext(options: {
   readonly locale?: ReturnType<typeof fakeLocale>
-  readonly workspace?: { openSession(target: string): void }
 } = {}) {
   const entries: Entry[] = []
   const effects: Array<{ label: string; dispose: () => void }> = []
@@ -61,7 +60,6 @@ function fakeContext(options: {
     },
     get: (service: string) => {
       if (service === 'locale') return options.locale
-      if (service === 'uiWorkspace') return options.workspace
       return undefined
     },
   }
@@ -125,23 +123,12 @@ describe('apply', () => {
     expect(effects.length).toBe(2)
   })
 
-  it('hands the panel the workspace navigator when the shell provides one', () => {
-    const openSession = vi.fn()
-    const { ctx, entries } = fakeContext({ workspace: { openSession } })
-    apply(ctx)
-    const injected = entries[1]?.options.inject?.() as {
-      openSession?: (id: string) => void
-      translate?: (key: string) => string
-    }
-    injected.openSession?.('session-2')
-    expect(openSession).toHaveBeenCalledWith('session-2')
-  })
-
-  it('withholds the navigator when the shell has no workspace service', () => {
+  it('injects nothing but the translator: the panel navigates nowhere', () => {
     const { ctx, entries } = fakeContext()
     apply(ctx)
-    const injected = entries[1]?.options.inject?.() as { openSession?: (id: string) => void }
-    expect(injected.openSession).toBeUndefined()
+    // The panel shows one conversation and offers no way to list or open
+    // another, so it has no navigator to be given.
+    expect(Object.keys(entries[1]?.options.inject?.() ?? {})).toEqual(['translate'])
   })
 
   it('falls back to English without a locale service', () => {

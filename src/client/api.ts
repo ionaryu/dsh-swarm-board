@@ -29,18 +29,16 @@ const BRIEF_CHARS = '320'
  * @returns a parsed body or a classified failure.
  */
 export async function fetchSnapshot(input: {
-  readonly sessionId?: string
+  readonly sessionId: string
   readonly signal: AbortSignal
 }): Promise<SnapshotOutcome> {
   const url = new URL(SNAPSHOT_PATH, location.href)
-  if (input.sessionId === undefined) {
-    url.searchParams.set('view', 'all')
-  } else {
-    url.searchParams.set('sessionId', input.sessionId)
-    url.searchParams.set('posts', POSTS)
-    url.searchParams.set('text', TEXT_CHARS)
-    url.searchParams.set('brief', BRIEF_CHARS)
-  }
+  // The route names one conversation and refuses to guess; this call always
+  // supplies the id and never asks for a list.
+  url.searchParams.set('sessionId', input.sessionId)
+  url.searchParams.set('posts', POSTS)
+  url.searchParams.set('text', TEXT_CHARS)
+  url.searchParams.set('brief', BRIEF_CHARS)
   let response: Response
   try {
     response = await fetch(url, {

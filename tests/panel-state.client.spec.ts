@@ -9,13 +9,12 @@ import { mergeOutcome, type PanelState } from '../src/client/panel-state.ts'
 const BODY: SnapshotBody = {
   v: 1,
   generatedAt: 5,
-  scope: 'conversation',
   viewer: { sessionId: 'coordinator', role: 'coordinator' },
   swarm: null,
-  others: [],
+  trim: null,
 }
 
-const OTHER: SnapshotBody = { ...BODY, generatedAt: 9, scope: 'all' }
+const OTHER: SnapshotBody = { ...BODY, generatedAt: 9 }
 
 describe('mergeOutcome', () => {
   it('replaces the state with a fresh body', () => {

@@ -15,6 +15,7 @@ import {
   readSnapshot,
   type SnapshotDeps,
 } from '../src/snapshot.ts'
+import { NO_SESSION_FACTS, type SessionFacts } from '../src/sessions.ts'
 import { SwarmStore } from '../src/store.ts'
 import type { Swarm } from '../src/types.ts'
 
@@ -66,10 +67,15 @@ function swarmOf(store: SwarmStore, title = 'Audit trail', coordinatorId = 'coor
 }
 
 /** Deps that answer from a fixed report and never recover. */
-function depsOf(activity: StatusReport, recover?: SnapshotDeps['recover']): SnapshotDeps {
+function depsOf(
+  activity: StatusReport,
+  recover?: SnapshotDeps['recover'],
+  facts: Partial<SessionFacts> = {},
+): SnapshotDeps {
   return {
     readActivity: async () => activity,
     recover: recover ?? (async () => undefined),
+    facts: { ...NO_SESSION_FACTS, ...facts },
   }
 }
 
@@ -231,16 +237,14 @@ describe('readSnapshot', () => {
     swarmOf(store)
     const body = await readSnapshot(runtime, {
       sessionId: 'coordinator',
-      view: 'conversation',
       posts: 50,
       textChars: 800,
       briefChars: 320,
     }, depsOf(report({ coordinator: 'running' })))
     expect(body.v).toBe(1)
-    expect(body.scope).toBe('conversation')
     expect(body.viewer).toEqual({ sessionId: 'coordinator', role: 'coordinator' })
     expect(body.swarm?.title).toBe('Audit trail')
-    expect(body.others).toEqual([])
+    expect(body.trim).toBeNull()
     expect(body.generatedAt).toBe(NOW)
   })
 
@@ -250,7 +254,6 @@ describe('readSnapshot', () => {
     store.addMember(swarm, { name: 'parser', role: 'worker', sessionId: 'child-1', brief: 'b', createdAt: NOW, state: 'waiting' })
     const body = await readSnapshot(runtime, {
       sessionId: 'child-1',
-      view: 'conversation',
       posts: 50,
       textChars: 800,
       briefChars: 320,
@@ -259,34 +262,19 @@ describe('readSnapshot', () => {
     expect(body.swarm?.members).toHaveLength(1)
   })
 
-  it('answers a conversation with no swarm as a null swarm plus the other conversations', async () => {
+  it('answers a conversation with no swarm as a null swarm and no list', async () => {
     const { runtime, store } = build()
     swarmOf(store, 'Other work')
     const body = await readSnapshot(runtime, {
       sessionId: 'stranger',
-      view: 'conversation',
       posts: 50,
       textChars: 800,
       briefChars: 320,
     }, depsOf(report({})))
     expect(body.viewer).toEqual({ sessionId: 'stranger', role: 'outside' })
     expect(body.swarm).toBeNull()
-    expect(body.others).toHaveLength(1)
-    expect(body.others[0]).toMatchObject({ title: 'Other work', coordinatorSessionId: 'coordinator', status: 'active', members: 0, running: 0 })
-  })
-
-  it('lists every swarm and no swarm body for the cross-conversation view', async () => {
-    const { runtime, store } = build()
-    swarmOf(store, 'First')
-    const second = swarmOf(store, 'Second', 'other-coordinator')
-    store.append(second, { from: 'lead', to: [], text: 'later', time: NOW + 10 })
-    const body = await readSnapshot(runtime, { view: 'all', posts: 50, textChars: 800, briefChars: 320 }, depsOf(report({})))
-    expect(body.scope).toBe('all')
-    expect(body.viewer).toEqual({ role: 'outside' })
-    expect(body.swarm).toBeNull()
-    // Most recently active first.
-    expect(body.others.map(other => other.title)).toEqual(['Second', 'First'])
-    expect(body.others[0]?.updatedAt).toBe(NOW + 10)
+    // The body carries nothing about any other conversation.
+    expect(Object.keys(body).sort()).toEqual(['generatedAt', 'swarm', 'trim', 'v', 'viewer'])
   })
 
   it('recovers a swarm whose record was lost', async () => {
@@ -294,7 +282,6 @@ describe('readSnapshot', () => {
     const calls: string[] = []
     const body = await readSnapshot(runtime, {
       sessionId: 'coordinator',
-      view: 'conversation',
       posts: 50,
       textChars: 800,
       briefChars: 320,
@@ -305,7 +292,147 @@ describe('readSnapshot', () => {
     }))
     expect(calls).toEqual(['coordinator'])
     expect(body.swarm?.title).toBe('Recovered')
-    expect(body.others).toEqual([])
+  })
+
+  it('recovers the coordinator swarm when a member session is requested', async () => {
+    const { runtime, store } = build()
+    const calls: string[] = []
+    const body = await readSnapshot(runtime, {
+      sessionId: 'child-7',
+      posts: 50,
+      textChars: 800,
+      briefChars: 320,
+    }, depsOf(report({}), async (rootId) => {
+      calls.push(rootId)
+      const swarm = swarmOf(store, 'Recovered')
+      store.addMember(swarm, { name: 'parser', role: 'worker', sessionId: 'child-7', brief: 'b', createdAt: NOW, state: 'waiting' })
+      return swarm
+    }, {
+      root: async (sessionId) => {
+        calls.push(`root:${sessionId}`)
+        return 'coordinator'
+      },
+    }))
+    // The member id resolves to its root before the catalog read, so the panel
+    // opened on a member's session still recovers the coordinator's swarm.
+    expect(calls).toEqual(['root:child-7', 'coordinator'])
+    expect(body.viewer).toEqual({ sessionId: 'child-7', role: 'member', member: 'parser' })
+    expect(body.swarm?.title).toBe('Recovered')
+  })
+
+  it('folds live activity, the recovered goal and a rebuilt board into the view', async () => {
+    const { runtime, store } = build()
+    const swarm = store.create({
+      title: '(recovered swarm)',
+      task: '(task text unavailable after reload)',
+      coordinatorId: 'coordinator',
+      provider: 'spawn',
+      recovered: true,
+    })
+    store.addMember(swarm, {
+      name: 'parser',
+      role: 'worker',
+      sessionId: 'child-1',
+      brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
+      createdAt: NOW,
+      state: 'running',
+    })
+    const body = await readSnapshot(runtime, {
+      sessionId: 'coordinator',
+      posts: 50,
+      textChars: 800,
+      briefChars: 320,
+    }, depsOf(report({ 'child-1': 'running' }), undefined, {
+      current: async sessionId => (sessionId === 'child-1'
+        ? { kind: 'tool', label: 'swarm_read', snippet: '', at: NOW - 1_000 }
+        : null),
+      goal: async () => 'Own packages/parser',
+      board: async () => [{
+        seq: 1,
+        from: 'lead',
+        to: ['parser'],
+        text: 'start with the lexer',
+        time: NOW - 500,
+        delivery: [{ name: 'parser', outcome: 'delivered' }],
+      }],
+    }))
+    const member = body.swarm?.members[0]
+    expect(member?.current).toEqual({ kind: 'tool', label: 'swarm_read', snippet: '', at: NOW - 1_000 })
+    expect(member?.brief).toBe('Own packages/parser')
+    expect(member?.briefFromSession).toBe(true)
+    expect(member?.briefRecovered).toBe(false)
+    expect(body.swarm?.boardFromSession).toBe(true)
+    expect(body.swarm?.posts.map(post => post.text)).toEqual(['start with the lexer'])
+    expect(body.swarm?.board.written).toBe(1)
+  })
+
+  it('never lets a session-log failure fail the snapshot', async () => {
+    const { runtime, store } = build()
+    const swarm = swarmOf(store)
+    store.addMember(swarm, { name: 'parser', role: 'worker', sessionId: 'child-1', brief: 'b', createdAt: NOW, state: 'running' })
+    const body = await readSnapshot(runtime, {
+      sessionId: 'coordinator',
+      posts: 50,
+      textChars: 800,
+      briefChars: 320,
+    }, depsOf(report({}), undefined, {
+      current: async () => { throw new Error('catalog is down') },
+      goal: async () => { throw new Error('catalog is down') },
+      board: async () => { throw new Error('catalog is down') },
+    }))
+    expect(body.swarm?.members[0]?.current).toBeNull()
+  })
+
+  it('never rebuilds a live board from an earlier swarm\'s posts', async () => {
+    const { runtime, store } = build()
+    swarmOf(store)
+    let reads = 0
+    const body = await readSnapshot(runtime, {
+      sessionId: 'coordinator',
+      posts: 50,
+      textChars: 800,
+      briefChars: 320,
+    }, depsOf(report({}), undefined, {
+      board: async () => {
+        reads += 1
+        return [{
+          seq: 1,
+          from: 'lead',
+          to: [],
+          text: 'an earlier swarm said this',
+          time: NOW,
+          delivery: [],
+        }]
+      },
+    }))
+    // A live swarm's empty board is the truth; the log belongs to the conversation,
+    // not to this swarm.
+    expect(reads).toBe(0)
+    expect(body.swarm?.boardFromSession).toBe(false)
+    expect(body.swarm?.posts).toEqual([])
+  })
+
+  it('cuts a maximal response to fit the byte budget and says what it cut', async () => {
+    const { runtime, store } = build({ boardLimit: 400 })
+    const swarm = swarmOf(store)
+    for (let index = 0; index < 200; index += 1) {
+      store.append(swarm, {
+        from: 'lead',
+        to: ['parser'],
+        text: `${String(index)} ${'x'.repeat(3_990)}`,
+        time: NOW + index,
+      })
+    }
+    const body = await readSnapshot(runtime, {
+      sessionId: 'coordinator',
+      posts: 200,
+      textChars: 4_000,
+      briefChars: 2_000,
+    }, depsOf(report({})))
+    expect(body.trim).not.toBeNull()
+    expect(body.trim?.droppedPosts).toBeGreaterThan(0)
+    expect(body.swarm?.posts.length).toBeLessThan(200)
+    expect(Buffer.byteLength(JSON.stringify(body), 'utf8')).toBeLessThan(256 * 1024)
   })
 })
 
@@ -315,27 +442,33 @@ describe('parseSnapshotQuery', () => {
   it('applies the documented defaults', () => {
     expect(parse('?sessionId=abc')).toEqual({
       sessionId: 'abc',
-      view: 'conversation',
       posts: 50,
       textChars: 800,
       briefChars: 320,
     })
-    expect(parse('')).toEqual({ view: 'all', posts: 50, textChars: 800, briefChars: 320 })
   })
 
-  it('accepts explicit bounds and view=all', () => {
+  it('accepts explicit bounds', () => {
     expect(parse('?sessionId=abc&posts=0&text=80&brief=40')).toMatchObject({ posts: 0, textChars: 80, briefChars: 40 })
-    expect(parse('?view=all')).toEqual({ view: 'all', posts: 50, textChars: 800, briefChars: 320 })
+  })
+
+  it('requires a conversation id and refuses the old enumeration', () => {
+    expect(parse('')).toEqual({ error: 'sessionId is required' })
+    expect(parse('?view=all')).toEqual({ error: 'sessionId is required' })
+    expect(parse('?view=recent&sessionId=abc')).toEqual({
+      sessionId: 'abc',
+      posts: 50,
+      textChars: 800,
+      briefChars: 320,
+    })
   })
 
   it('rejects every malformed parameter by name', () => {
     expect(parse('?sessionId=a%20b')).toEqual({ error: 'sessionId must be 1-200 characters without whitespace' })
-    expect(parse('?posts=abc')).toEqual({ error: 'posts must be an integer' })
-    expect(parse('?posts=201')).toEqual({ error: 'posts must be 0-200' })
-    expect(parse('?text=79')).toEqual({ error: 'text must be 80-4000' })
-    expect(parse('?brief=2001')).toEqual({ error: 'brief must be 40-2000' })
-    expect(parse('?view=recent')).toEqual({ error: 'view must be "all" when present' })
-    expect(parse('?view=all&sessionId=abc')).toEqual({ error: 'view=all cannot be combined with sessionId' })
+    expect(parse('?sessionId=abc&posts=abc')).toEqual({ error: 'posts must be an integer' })
+    expect(parse('?sessionId=abc&posts=201')).toEqual({ error: 'posts must be 0-200' })
+    expect(parse('?sessionId=abc&text=79')).toEqual({ error: 'text must be 80-4000' })
+    expect(parse('?sessionId=abc&brief=2001')).toEqual({ error: 'brief must be 40-2000' })
   })
 })
 

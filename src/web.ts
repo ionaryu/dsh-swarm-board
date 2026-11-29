@@ -4,10 +4,17 @@
  * One prefix registration on the host web server, answered by a Fetch
  * resource: same origin as the page, so the browser's session cookie rides
  * along and no CORS surface exists. The route only reads.
+ *
+ * The route reads one conversation per request and requires its id: there is
+ * no parameterless listing. This process is assumed to serve one user's
+ * sessions (the host's own single-owner premise), so a credentialed read of a
+ * named conversation is exactly the authority the page already needs; the
+ * route never enumerates what else the process holds.
  * @module dsh-swarm-board/web
  */
 
 import type { SwarmRuntime } from './runtime.ts'
+import { createSessionFacts } from './sessions.ts'
 import { createActivityReader, createRecoverer, parseSnapshotQuery, readSnapshot } from './snapshot.ts'
 
 /** Absolute prefix of the panel's endpoints. */
@@ -47,9 +54,10 @@ export function registerSwarmRoute(runtime: SwarmRuntime): () => void {
     runtime.ctx.logger.warn('dsh-swarm-board: no web server is composed, so the swarm panel has no data route')
     return () => {}
   }
-  // Both readers live exactly as long as this route registration.
+  // Every cache lives exactly as long as this route registration.
   const readActivity = createActivityReader(runtime)
   const recover = createRecoverer(runtime)
+  const facts = createSessionFacts(runtime)
   return webServer.register({
     kind: 'prefix',
     path: SWARM_ROUTE,
@@ -62,7 +70,7 @@ export function registerSwarmRoute(runtime: SwarmRuntime): () => void {
       const query = parseSnapshotQuery(url)
       if ('error' in query) return json(400, { ok: false, error: query.error })
       try {
-        const value = await readSnapshot(runtime, query, { readActivity, recover })
+        const value = await readSnapshot(runtime, query, { readActivity, recover, facts })
         return json(200, { ok: true, value })
       } catch (error) {
         runtime.ctx.logger.warn('dsh-swarm-board: building the panel snapshot failed: %s', errorText(error))

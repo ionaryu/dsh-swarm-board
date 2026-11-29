@@ -29,11 +29,6 @@ export const name = 'swarm-board'
 /** Slots is the only hard seat; ordering waits for the shell that declares it. */
 export const inject = ['slots']
 
-/** The workspace service face this plugin reads for the "open" action. */
-interface WorkspaceService {
-  openSession?(target: string): void
-}
-
 /**
  * Register the sidebar entry, the panel, their stylesheet and the dictionaries.
  * @param ctx - client plugin context.
@@ -42,12 +37,6 @@ interface WorkspaceService {
 export function apply(ctx: ClientContext): void {
   const locale = ctx.get('locale') as LocaleService | undefined
   const t = translatorFor(locale, ctx)
-  const workspace = ctx.get('uiWorkspace') as WorkspaceService | undefined
-  // Without the workspace service the panel still renders; only the button that
-  // navigates to another conversation is withheld.
-  const openSession = typeof workspace?.openSession === 'function'
-    ? (sessionId: string): void => { workspace.openSession?.(sessionId) }
-    : undefined
 
   ctx.effect(() => {
     ensureStyles()
@@ -70,6 +59,6 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
-    inject: (): SwarmPanelInjected => ({ translate: t, openSession }),
+    inject: (): SwarmPanelInjected => ({ translate: t }),
   }, SwarmPanel))
 }

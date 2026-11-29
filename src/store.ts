@@ -123,17 +123,6 @@ export class SwarmStore {
   }
 
   /**
-   * Every swarm this process holds, in creation order.
-   *
-   * Read-only listing for the panel's cross-conversation view; it neither
-   * creates nor recovers anything.
-   * @returns the swarms, oldest first.
-   */
-  swarms(): readonly Swarm[] {
-    return [...this.byCoordinator.values()]
-  }
-
-  /**
    * Register a live member and index its session.
    * @param swarm - the owning swarm.
    * @param member - the member to add.
