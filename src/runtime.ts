@@ -225,13 +225,37 @@ async function recoverSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Recove
     logWarn(runtime, 'could not resolve the subagent tree root, so no swarm was recovered', error)
     return undefined
   }
-  // A stopped or still-known swarm is not recovered: `/swarm stop` must not be
-  // undone inside one process, and an existing record owns its own truth.
-  if (isStoppedRoot(root.id) || runtime.store.forCoordinator(root.id) !== undefined) return undefined
+  const swarm = await recoverFromRoot(runtime, root.id)
+  if (swarm === undefined) return undefined
+  if (agent.id === root.id) return { swarm, name: COORDINATOR_NAME }
+  const member = memberOf(swarm, agent.id)
+  if (member === undefined || member.state === 'killed') return undefined
+  return { swarm, name: member.name }
+}
+
+/**
+ * Rebuild one swarm from the subagent catalog of a conversation tree root.
+ *
+ * The catalog is the durable membership record: it is read with
+ * `listDescendants`, which loads no Agent, so this answers after a reload when
+ * every activation is gone. Recovery never starts a child and never wakes
+ * anyone. The panel's read route has no Agent to resolve a root from, which is
+ * why this takes the root id rather than a caller.
+ * @param runtime - services, store, and configuration.
+ * @param rootId - the coordinator session id at the root of the tree.
+ * @returns the swarm this root owns, known or rebuilt, or undefined when there
+ * is nothing to recover: a stopped swarm, an unreadable catalog, or no catalog
+ * member to seed membership from.
+ */
+export async function recoverFromRoot(runtime: SwarmRuntime, rootId: string): Promise<Swarm | undefined> {
+  // An existing record owns its own truth, and a stopped swarm must not come back.
+  const known = runtime.store.forCoordinator(rootId)
+  if (known !== undefined) return known
+  if (isStoppedRoot(rootId)) return undefined
 
   let rows: SubagentDescendantListEntry[]
   try {
-    rows = await runtime.ctx.subagents.listDescendants(asSessionId(root.id))
+    rows = await runtime.ctx.subagents.listDescendants(asSessionId(rootId))
   } catch (error) {
     logWarn(runtime, 'could not read the subagent catalog, so no swarm was recovered', error)
     return undefined
@@ -241,17 +265,11 @@ async function recoverSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Recove
   // the meantime. Joining that record keeps one coordinator owning one swarm;
   // without this check the later caller overwrites byCoordinator while the
   // earlier swarm's members stay indexed by session.
-  const concurrent = runtime.store.forCoordinator(root.id)
-  if (concurrent !== undefined) {
-    if (agent.id === root.id) return { swarm: concurrent, name: COORDINATOR_NAME }
-    const member = memberOf(concurrent, agent.id)
-    if (member === undefined || member.state === 'killed') return undefined
-    return { swarm: concurrent, name: member.name }
-  }
+  const concurrent = runtime.store.forCoordinator(rootId)
+  if (concurrent !== undefined) return concurrent
 
   const members: SwarmMember[] = []
   const unreadable: UnreadableBranch[] = []
-  let callerName: string | undefined
   for (const row of rows) {
     if (row.kind === 'diagnostic') {
       unreadable.push(branchOf(row))
@@ -271,24 +289,21 @@ async function recoverSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Recove
       createdAt: runtime.store.now(),
       state: row.activity === 'running' ? 'running' : 'waiting',
     })
-    if (row.id === agent.id) callerName = name
   }
   // A conversation that never ran this plugin has no labelled children, so it
-  // must not acquire a swarm just because a tool was called in it.
+  // must not acquire a swarm just because it was read.
   if (members.length === 0) return undefined
-  const name = agent.id === root.id ? COORDINATOR_NAME : callerName
-  if (name === undefined) return undefined
 
   const swarm = runtime.store.create({
     title: RECOVERED_TITLE,
     task: RECOVERED_TASK,
-    coordinatorId: root.id,
+    coordinatorId: rootId,
     provider: runtime.config.provider,
     recovered: true,
     unreadable,
   })
   for (const member of members) runtime.store.addMember(swarm, member)
-  return { swarm, name }
+  return swarm
 }
 
 /**

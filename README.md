@@ -2,7 +2,7 @@
 
 ## Summary
 
-DeepSeek Harness can already run several agents, but a conversation has no way to hand one task to a team and watch them work. This plugin adds the missing command: `/swarm <task>` turns the current conversation into a **coordinator**, which splits the task across named members that each run in their own subagent session and coordinate on **one shared board** with `@name` mentions. A member that finishes goes idle instead of away, a mention wakes it again, and its completion notice brings the coordinator back. The swarm needs nothing installed on the client: the coordinator brief, every delivered post, and every member result are ordinary session messages.
+DeepSeek Harness can already run several agents, but a conversation has no way to hand one task to a team and watch them work. This plugin adds the missing command: `/swarm <task>` turns the current conversation into a **coordinator**, which splits the task across named members that each run in their own subagent session and coordinate on **one shared board** with `@name` mentions. A member that finishes goes idle instead of away, a mention wakes it again, and its completion notice brings the coordinator back. A **Swarm** row in the left sidebar opens a live panel for the conversation you are reading: the swarm's title and task, its members with role, state and brief, what is running now, and the board feed with every failed delivery. The coordinator brief, every delivered post, and every member result are still ordinary session messages.
 
 ## Table of Contents
 
@@ -26,7 +26,7 @@ dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 dsh plugin --profile web add file:E:/dsh-plugins/dsh-swarm-board
 ```
 
-In the Web GUI, **Plugins** → **Add plugin** installs a local directory the same way. The bundle mounts one row (`swarm`) and needs no configuration to start.
+In the Web GUI, **Plugins** → **Add plugin** installs a local directory the same way. The bundle mounts one row (`swarm-board`) and needs no configuration to start.
 
 ### Commands
 
@@ -64,7 +64,7 @@ Every field is optional and validated when the row loads.
 | `childMaxTokens` | — | Output-token ceiling for members. |
 
 ```yaml
-- id: swarm
+- id: swarm-board
   config:
     provider: fork
     maxMembers: 6
@@ -91,6 +91,24 @@ A name is lowercased and then validated with the subagent runtime's own rule: a 
 
 `swarm_kill_member` marks the member removed and unhooks its session from the swarm before it stops anything, so that session's board tools are refused from that moment and its name stays taken. The result reports each step separately: whether a running turn had the cancel signal issued, and whether the activation's teardown resolved. A member rebuilt from the catalog has no activation handle left to release, so the only confirmation available for it is a catalog read after the cancel signal. When the result cannot confirm that the session stopped, it says so, gives the reason, and says the session may still be running. Removing a member does not free its name.
 
+### Panel
+
+The **Swarm** row sits in the left sidebar with the other panel rows (Plugins, Automation tasks, Context Insights, Task Board, Free Search). It opens a read-only panel for the swarm of the conversation the main view is showing, and shows:
+
+| Part | What it reports |
+|---|---|
+| Header | The title, the task, a status chip (`Active`, `Recovered`, or `Stopped`), and the counts: members, posts included, posts dropped at `boardLimit`, and failed deliveries. |
+| Running now | The members the subagent catalog reports as running, by `@name`; with none, it says so instead of showing an empty line. |
+| Members | The coordinator (`@lead`, this conversation) and then one row per member: name, role, state, its brief, and the session it runs in. A removed member stays listed with its state, dimmed. A brief the read cut is marked by the tooltip; a swarm rebuilt after a reload says its briefs are gone rather than showing the placeholder text. |
+| Board | The newest posts first, each with `#seq`, `@sender → @recipients`, a relative time, its text, and a warn-colored line for every failed delivery with the harness code and reason. A runtime notice (a stop) is drawn as a notice. |
+| Footer | When this snapshot was read. |
+
+The panel reads one route the host half registers — `GET /__dsh-swarm-board/snapshot` — and polls it every two seconds while the document is visible, pausing completely in a hidden tab. Switching to another panel unmounts it, which also stops the poll. The route requires the browser's signed-in peer (the same cookie the rest of the GUI uses): it answers `200` with `{"swarm": null}` for a conversation without a swarm, `400` for a malformed parameter, `404` for an unknown path under the prefix, and `401`/`403`/`503` when the request is not admitted. It never receives a cross-origin request and adds no CORS headers.
+
+Which conversation it shows comes from the main view's reference, so it follows the user: a conversation with no `/swarm` yet shows the start hint plus any *other* conversations that do have one, each with an **Open** button; viewing a member's own session shows that member's swarm. After a plugin reload or a host restart, the panel rebuilds the swarm from the subagent catalog the same way `/swarm status` does.
+
+The panel's copy is localized through the client locale service in English and Korean, and it draws only with the host theme's semantic tokens, so both color schemes and the user's font size apply.
+
 -----
 
 <a id="understand-the-implementation"></a>
@@ -99,13 +117,17 @@ A name is lowercased and then validated with the subagent runtime's own rule: a 
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-`src/index.ts` validates the row's configuration and registers the tools on `ctx.tools`, then registers the command inside `ctx.inject(['commands'], …)` so a headless composition keeps the tools without a command surface. The plugin declares `inject = ['tools', 'subagents']`.
+`src/index.ts` validates the row's configuration and registers the tools on `ctx.tools`, then registers the command inside `ctx.inject(['commands'], …)` so a headless composition keeps the tools without a command surface, and the panel's route inside `ctx.inject(['webServer'], …)` so a composition without a web server keeps everything else. The plugin declares `inject = ['tools', 'subagents']`. The store is one module-scope record per process, because a host-side reload re-runs `apply()` but keeps loaded modules; the first row's `boardLimit` therefore owns retention until a host restart.
 
 `src/command.ts` owns `/swarm`. Starting a swarm creates the records in `src/store.ts` and submits the coordinator brief with `agent.steer`, so the command itself creates no model turn and the coordinator work is an ordinary conversation step. `status` and `stop` read or tear down the same records without submitting anything, including a swarm rebuilt from the catalog after a reload.
 
 `src/tools.ts` implements the five tools over the public subagent service. `swarm_add_member` checks the provider, the name, the member ceiling, and the tree's free subagent slots, then calls `ctx.subagents.startActivation` with `delivery: 'parent'`, so the coordinator receives the runtime's own completion notice; the returned activation is retained so removal can `interrupt` and `dispose` it. `swarm_post` numbers the post, resolves recipients in `src/mentions.ts`, delivers one message per recipient with `ctx.subagents.sendMessage`, and stores the per-recipient outcome on the post. `swarm_read` fits the selected posts to `maxReadChars` before rendering them.
 
 `src/runtime.ts` maps a calling session to its swarm: the coordinator by the swarm's owner id, a member by its recorded child id. When this process has no record, the swarm is rebuilt from the subagent catalog the coordinator's session owns: `rootOf` resolves the live tree root, `listDescendants` reads that root's `subagentCatalog` projection without loading an Agent, and only direct children labelled `worker`, `verifier`, or `monitor` become members. The rebuild needs at least one such child and never starts or wakes anyone. A module-scope record of stopped tree roots and removed sessions keeps recovery from undoing a `/swarm stop` or a removal inside the same process, because the catalog itself is append-only and still lists both.
+
+`src/snapshot.ts` projects the store plus one catalog read into the panel's body: members with the state `/swarm status` prints and the raw activity beside it, the newest post window with each text and brief bounded and flagged when cut, the retained board window, the counts, and the failed deliveries already recorded on each post. It also owns the two cached catalog readers — member activity (one read per second, shared by every tab) and catalog-only recovery (a miss is remembered for five seconds, so a conversation without a swarm does not read the catalog on every poll). `src/web.ts` serves the body over a `prefix` resource route with the default `required` credential policy; it reads nothing else and mutates nothing.
+
+The browser half lives in `src/client/`: `index.ts` registers the sidebar row and the `main` panel under the same id, plus one stylesheet effect and one dictionary effect; `panel.ts` renders from the body and owns the poll; `session.ts` resolves which conversation to ask about (the main view's reference, then the Workspace's persisted selection, then the cross-conversation view); `locale`-bound copy lives in `locales.ts`, and the view helpers in `format.ts` build every string so they are testable without a DOM. `build.mjs` bundles it as CommonJS wrapped in `window.__ModuleLoader__.load({ id, factory })`, leaving React and the other platform modules to the client module table's `require` — the shell already has one React instance, and the plugin's bundle carries no harness code.
 
 The plugin keeps no runtime import of a harness package. Messages are built with `crypto.randomUUID()` in `src/message.ts`, which declares its own `swarm` source kind into the merge-extensible message source map; `@deepseek-ai/*` appears only in type positions and dev dependencies. A profile can therefore resolve harness packages however it likes without the plugin loading a second copy.
 
@@ -164,4 +186,7 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 - **Members share the workspace.** No per-member working copies are created, so overlapping edits collide exactly as they would with parallel subagents.
 - **Board tools must reach the member's preset.** The plugin registers them at profile scope, which every agent inherits; a member preset that restricts tools would leave the member unable to post, and it would fall back to its final summary in the completion notice.
 - **One swarm per conversation**, and only the conversation root can start or remove members.
+- **The panel is read-only.** It shows the swarm, it cannot start, stop, or post to one; those stay on `/swarm` and the tools. A post's text is bounded to 800 characters for the wire (the panel asks for that bound) and a cut post is marked, so reading the rest means opening the conversation.
+- **The panel needs a web server and a signed-in browser peer.** A headless composition keeps the tools and the command and simply has no row. A profile that composes no authentication provider refuses the route's `required` policy, and the panel says so instead of the plugin weakening the route.
+- **`boardLimit` is fixed for the life of the host process**, because the store outlives a plugin reload by design; changing it takes a host restart.
 - **Deferred work, not present in this version:** board persistence to JSONL, so the board outlives the process; refusal of overlapping write scopes at add time, so no-touch rules stop being brief text; per-worker worktrees; a wait that parks a member at zero idle tokens until a mention arrives; a verifier command gate that refuses a completion naming no command and exit status; and lazy tool surfacing that registers the five tools only once a swarm starts.

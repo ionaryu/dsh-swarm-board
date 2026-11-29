@@ -304,6 +304,26 @@ export function formatStatus(swarm: Swarm, report: StatusReport): string {
   return lines.join('\n')
 }
 
+/** The state one member is in, as both the status view and the panel print it. */
+export type EffectiveState = 'running' | 'waiting' | 'killed'
+
+/**
+ * Read a member's state from its record and the catalog's activity.
+ *
+ * Removal wins because the store owns it; otherwise the catalog answers, and a
+ * catalog that could not describe the session falls back to the state the
+ * member was created with.
+ * @param member - the member record.
+ * @param activity - the activity the catalog reported for its session.
+ * @returns the state to print.
+ */
+export function effectiveState(member: SwarmMember, activity: MemberActivity): EffectiveState {
+  if (member.state === 'killed') return 'killed'
+  if (activity === 'running') return 'running'
+  if (activity === 'inactive') return 'waiting'
+  return member.state
+}
+
 /**
  * One member line of the status view.
  * @param member - the member to describe.
@@ -311,10 +331,7 @@ export function formatStatus(swarm: Swarm, report: StatusReport): string {
  * @returns the line.
  */
 function describeMember(member: SwarmMember, activity: MemberActivity): string {
-  const state = member.state === 'killed'
-    ? 'killed'
-    : activity === 'running' ? 'running' : activity === 'inactive' ? 'waiting' : member.state
-  return `@${member.name} (${member.role}) — ${state}, session ${shortSession(member.sessionId)}`
+  return `@${member.name} (${member.role}) — ${effectiveState(member, activity)}, session ${shortSession(member.sessionId)}`
 }
 
 /**

@@ -64,4 +64,17 @@ describe('SwarmStore', () => {
     const store = new SwarmStore({ boardLimit: 10, now: () => 42 })
     expect(store.now()).toBe(42)
   })
+
+  it('lists every swarm in creation order, replacing a coordinator record in place', () => {
+    const store = new SwarmStore({ boardLimit: 10, now: () => 1 })
+    expect(store.swarms()).toEqual([])
+    const first = store.create({ title: 'first', task: 't', coordinatorId: 'c1', provider: 'spawn' })
+    const second = store.create({ title: 'second', task: 't', coordinatorId: 'c2', provider: 'spawn' })
+    expect(store.swarms()).toEqual([first, second])
+    // A second swarm for the same conversation replaces the record, so the list
+    // never shows the same conversation twice.
+    const replacement = store.create({ title: 'replacement', task: 't', coordinatorId: 'c1', provider: 'spawn' })
+    expect(store.swarms()).toEqual([replacement, second])
+    expect(store.forCoordinator('c1')).toBe(replacement)
+  })
 })

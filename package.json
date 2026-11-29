@@ -1,7 +1,7 @@
 {
   "name": "dsh-swarm-board",
-  "version": "0.3.1",
-  "description": "Adds a /swarm command: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
+  "version": "0.4.0",
+  "description": "Adds a /swarm command and a live swarm panel: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -20,6 +20,9 @@
   "exports": {
     ".": {
       "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
     },
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -49,6 +52,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   },
   "scripts": {

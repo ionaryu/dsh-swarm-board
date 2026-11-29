@@ -1,0 +1,222 @@
+/**
+ * View-helper tests: every string the panel shows is built by these helpers, so
+ * both dictionaries and every branch are covered without a DOM.
+ */
+import { describe, expect, it } from 'vitest'
+import type { SnapshotPost, SnapshotSwarm } from '../src/snapshot-types.ts'
+import {
+  activityLabelKey,
+  chipLabelKey,
+  clockTime,
+  countsLine,
+  deliveryFailure,
+  memberRoleKey,
+  memberStateKey,
+  postHead,
+  relativeTime,
+  runningLine,
+  shortSession,
+  statusChip,
+} from '../src/client/format.ts'
+import { dictionaryTranslator, en, ko } from '../src/client/locales.ts'
+
+const EN = dictionaryTranslator(en)
+const KO = dictionaryTranslator(ko)
+
+/** A swarm view with nothing in it, plus whatever a test overrides. */
+function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm {
+  return {
+    title: 'Audit trail',
+    task: 'Add an audit trail',
+    provider: 'spawn',
+    status: 'active',
+    recovered: false,
+    createdAt: 1,
+    coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running' },
+    board: { written: 0, heldFirst: 0, heldLast: 0, dropped: 0, limit: 200 },
+    counts: {
+      members: { total: 0, running: 0, waiting: 0, killed: 0, unknown: 0 },
+      posts: 0,
+      dropped: 0,
+      failedDeliveries: 0,
+    },
+    running: [],
+    members: [],
+    posts: [],
+    unreadable: [],
+    ...overrides,
+  }
+}
+
+/** One board post. */
+function post(overrides: Partial<SnapshotPost> = {}): SnapshotPost {
+  return { seq: 3, from: 'lead', to: ['parser'], text: 'start', truncated: false, time: 1_000, notice: false, delivery: [], ...overrides }
+}
+
+describe('status chip', () => {
+  it('puts stopped before recovered before active', () => {
+    expect(statusChip(swarmView())).toBe('active')
+    expect(statusChip(swarmView({ recovered: true }))).toBe('recovered')
+    expect(statusChip(swarmView({ status: 'closed' }))).toBe('closed')
+    expect(statusChip(swarmView({ status: 'closed', recovered: true }))).toBe('closed')
+  })
+
+  it('names the chip in both languages', () => {
+    expect(chipLabelKey('active')).toBe('statusActive')
+    expect(EN(chipLabelKey('recovered'))).toBe('Recovered')
+    expect(KO(chipLabelKey('closed'))).toBe('중지됨')
+  })
+})
+
+describe('countsLine', () => {
+  it('counts members and posts', () => {
+    const view = swarmView({
+      counts: {
+        members: { total: 3, running: 2, waiting: 1, killed: 0, unknown: 0 },
+        posts: 7,
+        dropped: 0,
+        failedDeliveries: 0,
+      },
+    })
+    expect(countsLine(view, EN)).toBe('3 members · 7 posts')
+    expect(countsLine(view, KO)).toBe('멤버 3명 · 게시물 7개')
+  })
+
+  it('adds the loss the board and the deliveries report', () => {
+    const view = swarmView({
+      counts: {
+        members: { total: 1, running: 0, waiting: 1, killed: 0, unknown: 0 },
+        posts: 2,
+        dropped: 4,
+        failedDeliveries: 1,
+      },
+    })
+    expect(countsLine(view, EN)).toBe('1 member · 2 posts · 4 dropped · 1 not delivered')
+  })
+
+  it('singularizes one post', () => {
+    const view = swarmView({
+      counts: {
+        members: { total: 2, running: 1, waiting: 1, killed: 0, unknown: 0 },
+        posts: 1,
+        dropped: 0,
+        failedDeliveries: 0,
+      },
+    })
+    expect(countsLine(view, EN)).toBe('2 members · 1 post')
+    expect(countsLine(view, KO)).toBe('멤버 2명 · 게시물 1개')
+  })
+
+  it('says so when no member exists yet', () => {
+    expect(countsLine(swarmView(), EN)).toBe('No members yet · 0 posts')
+    expect(countsLine(swarmView(), KO)).toBe('아직 멤버가 없습니다 · 게시물 0개')
+  })
+})
+
+describe('runningLine', () => {
+  it('lists the running members by name', () => {
+    expect(runningLine(swarmView({ running: ['parser', 'tests'] }), EN)).toBe('Running now: @parser, @tests')
+    expect(runningLine(swarmView({ running: ['parser'] }), KO)).toBe('실행 중: @parser')
+  })
+
+  it('says so when nothing runs', () => {
+    expect(runningLine(swarmView(), EN)).toBe('No member is running')
+    expect(runningLine(swarmView(), KO)).toBe('실행 중인 멤버가 없습니다')
+  })
+})
+
+describe('keys', () => {
+  it('map roles, states and activity', () => {
+    expect(memberRoleKey('worker')).toBe('roleWorker')
+    expect(memberRoleKey('verifier')).toBe('roleVerifier')
+    expect(memberRoleKey('monitor')).toBe('roleMonitor')
+    expect(memberStateKey('running')).toBe('stateRunning')
+    expect(memberStateKey('waiting')).toBe('stateWaiting')
+    expect(memberStateKey('killed')).toBe('stateKilled')
+    expect(activityLabelKey('inactive')).toBe('activityInactive')
+    expect(activityLabelKey('unknown')).toBe('activityUnknown')
+  })
+})
+
+describe('deliveryFailure', () => {
+  it('answers undefined when every delivery landed', () => {
+    expect(deliveryFailure(post({ delivery: [{ name: 'parser', outcome: 'delivered' }] }), EN)).toBeUndefined()
+    expect(deliveryFailure(post(), EN)).toBeUndefined()
+  })
+
+  it('names the recipients and the reason, code included', () => {
+    const entry = post({
+      delivery: [
+        { name: 'parser', outcome: 'failed', code: 'NOT_CONTINUABLE', reason: 'session does not accept follow-up input' },
+        { name: 'docs', outcome: 'delivered' },
+      ],
+    })
+    expect(deliveryFailure(entry, EN))
+      .toBe('not delivered: @parser — NOT_CONTINUABLE: session does not accept follow-up input')
+    expect(deliveryFailure(entry, KO))
+      .toBe('전달 실패: @parser — NOT_CONTINUABLE: session does not accept follow-up input')
+  })
+
+  it('keeps a code without a reason and a reason without a code', () => {
+    const codeOnly = post({ delivery: [{ name: 'a', outcome: 'failed', code: 'NOT_FOUND' }] })
+    expect(deliveryFailure(codeOnly, EN)).toBe('not delivered: @a — NOT_FOUND')
+    const reasonOnly = post({ delivery: [{ name: 'b', outcome: 'failed', reason: 'no live owner' }] })
+    expect(deliveryFailure(reasonOnly, EN)).toBe('not delivered: @b — no live owner')
+    const bare = post({ delivery: [{ name: 'c', outcome: 'failed' }] })
+    expect(deliveryFailure(bare, EN)).toBe('not delivered: @c — ')
+  })
+
+  it('lists every failed name and de-duplicates reasons', () => {
+    const many = post({
+      delivery: [
+        { name: 'a', outcome: 'failed', reason: 'timeout' },
+        { name: 'b', outcome: 'failed', reason: 'timeout' },
+        { name: 'c', outcome: 'failed', reason: 'gone' },
+      ],
+    })
+    expect(deliveryFailure(many, EN)).toBe('not delivered: @a, @b, @c — timeout; gone')
+  })
+})
+
+describe('postHead', () => {
+  it('labels the sequence, speaker and audience', () => {
+    expect(postHead(post())).toEqual({ seq: '#3', speaker: 'lead', audience: '@parser', notice: false })
+  })
+
+  it('omits the audience for a notice', () => {
+    expect(postHead(post({ from: 'swarm', to: [], notice: true })))
+      .toEqual({ seq: '#3', speaker: 'swarm', audience: undefined, notice: true })
+  })
+})
+
+describe('relativeTime', () => {
+  const now = 100_000_000
+
+  it('renders now, minutes, hours and days', () => {
+    expect(relativeTime(now - 5_000, now, EN)).toBe('now')
+    expect(relativeTime(now - 5 * 60_000, now, EN)).toBe('5m')
+    expect(relativeTime(now - 3 * 3_600_000, now, EN)).toBe('3h')
+    expect(relativeTime(now - 2 * 86_400_000, now, EN)).toBe('2d')
+  })
+
+  it('follows the active dictionary', () => {
+    expect(relativeTime(now - 5 * 60_000, now, KO)).toBe('5분')
+    expect(relativeTime(now - 2 * 86_400_000, now, KO)).toBe('2일')
+  })
+
+  it('clamps a clock that is ahead of the body', () => {
+    expect(relativeTime(now + 60_000, now, EN)).toBe('now')
+  })
+})
+
+describe('labels', () => {
+  it('formats a clock time', () => {
+    expect(clockTime(1_700_000_000_000)).toMatch(/\d/)
+    expect(clockTime(1_700_000_000_000)).not.toMatch(/Invalid/)
+  })
+
+  it('shortens a session id only when it is long', () => {
+    expect(shortSession('abcd1234')).toBe('abcd1234')
+    expect(shortSession('abcd1234efgh')).toBe('abcd1234…')
+  })
+})

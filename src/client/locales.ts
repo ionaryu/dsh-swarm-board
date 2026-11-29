@@ -1,0 +1,195 @@
+/**
+ * This plugin's panel copy, in English and Korean.
+ *
+ * One namespace owns every string the panel and its sidebar row show. The
+ * Korean dictionary is typed against the English key set, so a missing
+ * translation is a compile error, and English is the client's fallback locale
+ * when the active language has no dictionary.
+ * @module dsh-swarm-board/client/locales
+ */
+
+import type { LocaleService } from './context.ts'
+
+/** This plugin's locale namespace. */
+export const NS = 'swarm-board'
+
+/** Every string the browser half shows, English first (sentence case). */
+export const en = {
+  panel: 'Swarm',
+  loading: 'Reading the swarm',
+  taskLabel: 'Task',
+  members: '{count} members',
+  membersOne: '1 member',
+  membersNone: 'No members yet',
+  posts: '{count} posts',
+  postsOne: '1 post',
+  dropped: '{count} dropped',
+  undelivered: '{count} not delivered',
+  runningNow: 'Running now: {names}',
+  nothingRunning: 'No member is running',
+  statusActive: 'Active',
+  statusClosed: 'Stopped',
+  statusRecovered: 'Recovered',
+  roleCoordinator: 'Coordinator',
+  roleWorker: 'Worker',
+  roleVerifier: 'Verifier',
+  roleMonitor: 'Monitor',
+  stateRunning: 'Running',
+  stateWaiting: 'Waiting',
+  stateKilled: 'Removed',
+  stateUnknown: 'Activity unknown',
+  activityRunning: 'Running',
+  activityInactive: 'Idle',
+  activityUnknown: 'Activity unknown',
+  goalLabel: 'Goal',
+  briefUnavailable: 'This member was recovered after a reload, so its brief is gone.',
+  thisConversation: 'this conversation',
+  session: 'session {id}',
+  board: 'Board',
+  boardHeld: 'showing #{first}-#{last} of {written}',
+  boardEmpty: 'No posts yet. The coordinator starts the board once it splits the work.',
+  notice: 'swarm',
+  failure: 'not delivered: {names} — {reason}',
+  postTruncated: 'Open the conversation to read the rest.',
+  updated: 'Updated {time}',
+  emptyTitle: 'No swarm in this conversation',
+  emptyBody: 'Start one with {command}.',
+  othersTitle: 'Other conversations with a swarm',
+  othersRow: '{members} members · {running} running',
+  open: 'Open',
+  unreadable: '{count} branches could not be read',
+  errorTitle: 'Cannot read the swarm',
+  retry: 'Retry',
+  authTitle: 'Not signed in',
+  authBody: 'Reopen the URL that dsh web printed to sign in again.',
+  timeNow: 'now',
+  timeMinutes: '{count}m',
+  timeHours: '{count}h',
+  timeDays: '{count}d',
+} as const
+
+/** One key of the dictionary. */
+export type SwarmKey = keyof typeof en
+
+/** English dictionary with its literal key set. */
+export type SwarmDictionary = { readonly [K in SwarmKey]: string }
+
+/** The Korean dictionary, complete by type. */
+export const ko: SwarmDictionary = {
+  panel: '스웜',
+  loading: '스웜을 읽는 중',
+  taskLabel: '작업',
+  members: '멤버 {count}명',
+  membersOne: '멤버 1명',
+  membersNone: '아직 멤버가 없습니다',
+  posts: '게시물 {count}개',
+  postsOne: '게시물 1개',
+  dropped: '{count}개 버림',
+  undelivered: '{count}개 전달 실패',
+  runningNow: '실행 중: {names}',
+  nothingRunning: '실행 중인 멤버가 없습니다',
+  statusActive: '실행 중',
+  statusClosed: '중지됨',
+  statusRecovered: '복구됨',
+  roleCoordinator: '코디네이터',
+  roleWorker: '워커',
+  roleVerifier: '검증자',
+  roleMonitor: '모니터',
+  stateRunning: '실행 중',
+  stateWaiting: '대기 중',
+  stateKilled: '제외됨',
+  stateUnknown: '활동 알 수 없음',
+  activityRunning: '실행 중',
+  activityInactive: '대기',
+  activityUnknown: '활동 알 수 없음',
+  goalLabel: '목표',
+  briefUnavailable: '다시 불러온 뒤 복구된 멤버라 브리프가 남아 있지 않습니다.',
+  thisConversation: '이 대화',
+  session: '세션 {id}',
+  board: '보드',
+  boardHeld: '#{first}–#{last} / {written}개 표시',
+  boardEmpty: '아직 게시물이 없습니다. 코디네이터가 작업을 나누면 보드가 시작됩니다.',
+  notice: '스웜',
+  failure: '전달 실패: {names} — {reason}',
+  postTruncated: '나머지는 대화에서 확인하세요.',
+  updated: '업데이트 {time}',
+  emptyTitle: '이 대화에는 스웜이 없습니다',
+  emptyBody: '{command} 로 시작하세요.',
+  othersTitle: '스웜이 있는 다른 대화',
+  othersRow: '멤버 {members}명 · 실행 중 {running}명',
+  open: '열기',
+  unreadable: '읽지 못한 분기 {count}개',
+  errorTitle: '스웜을 읽을 수 없습니다',
+  retry: '다시 시도',
+  authTitle: '로그인되어 있지 않습니다',
+  authBody: 'dsh web 이 출력한 URL을 다시 열어 로그인하세요.',
+  timeNow: '방금',
+  timeMinutes: '{count}분',
+  timeHours: '{count}시간',
+  timeDays: '{count}일',
+}
+
+/** Everything the panel and the sidebar row ask for. */
+export type SwarmTranslate = (key: SwarmKey, params?: Readonly<Record<string, string | number>>) => string
+
+/**
+ * Install both dictionaries as effects of the calling fiber.
+ *
+ * Both languages are registered in this one effect, so a reload that disposes
+ * the previous fiber removes them before the next apply adds them again; the
+ * locale service throws on a duplicate `(namespace, locale)`.
+ * @param locale - the client locale service.
+ * @param schedule - registers one setup with its disposer (`ctx.effect`).
+ * @returns the translate function bound to the namespace.
+ */
+export function installDictionaries(
+  locale: LocaleService,
+  schedule: (run: () => () => void) => void,
+): SwarmTranslate {
+  schedule(() => {
+    const offEnglish = locale.register(NS, 'en', { ...en })
+    const offKorean = locale.register(NS, 'ko', { ...ko })
+    return () => {
+      offEnglish()
+      offKorean()
+    }
+  })
+  return locale.bind(NS) as SwarmTranslate
+}
+
+/**
+ * Translator used when the shell composes no locale service.
+ * @returns a translate function over the English dictionary.
+ */
+export function englishOnly(): SwarmTranslate {
+  return (key, params) => fill(en[key], params)
+}
+
+/**
+ * Substitute `{name}` placeholders.
+ * @param template - the dictionary entry.
+ * @param params - values by placeholder name.
+ * @returns the rendered text, or `undefined` for an unknown key.
+ */
+export function fill(
+  template: string | undefined,
+  params?: Readonly<Record<string, string | number>>,
+): string {
+  if (template === undefined) return ''
+  if (params === undefined) return template
+  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+    name in params ? String(params[name]) : match)
+}
+
+/** A translate function over one dictionary, for tests and the no-locale fallback. */
+export function dictionaryTranslator(dictionary: SwarmDictionary): SwarmTranslate {
+  return (key, params) => fill(dictionary[key], params)
+}
+
+/** The locale service bound to this namespace, or the English-only fallback. */
+export function translatorFor(locale: LocaleService | undefined, ctx: {
+  effect(run: () => void | (() => void), label?: string): unknown
+}): SwarmTranslate {
+  if (locale === undefined) return englishOnly()
+  return installDictionaries(locale, run => { ctx.effect(run, 'swarm-board: dictionaries') })
+}

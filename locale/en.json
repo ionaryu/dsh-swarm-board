@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Swarm",
-    "description": "Adds a /swarm command: a coordinator splits the task across named agent members that coordinate on one shared mention board."
+    "description": "Adds a /swarm command and a live swarm panel: a coordinator splits the task across named agent members that coordinate on one shared mention board, and the sidebar shows members, briefs, board posts, and delivery failures."
   }
 }

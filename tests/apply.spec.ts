@@ -1,7 +1,7 @@
 /**
- * Wiring test: `apply` registers the five tools and the `/swarm` command on the
- * services the host provides, and keeps the command optional for headless
- * compositions.
+ * Wiring test: `apply` registers the five tools, the `/swarm` command, and the
+ * panel's read route on the services the host provides, and keeps each optional
+ * surface optional for compositions that lack it.
  */
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
@@ -9,14 +9,29 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { apply } from '../src/index.ts'
 
+/** The route registration the fake web server received. */
+interface RouteLike {
+  readonly kind: string
+  readonly path: string
+  readonly auth?: string
+  resource?(request: Request): Promise<Response>
+}
+
 interface Wiring {
   readonly tools: ToolDefinition[]
   readonly commands: CommandDefinition[]
   readonly injected: string[][]
+  readonly routes: RouteLike[]
+  readonly warnings: string[]
 }
 
-function host(options: { withCommands?: boolean } = {}): { ctx: Context; wiring: Wiring } {
-  const wiring: Wiring = { tools: [], commands: [], injected: [] }
+interface HostOptions {
+  readonly withCommands?: boolean
+  readonly withWebServer?: boolean
+}
+
+function host(options: HostOptions = {}): { ctx: Context; wiring: Wiring } {
+  const wiring: Wiring = { tools: [], commands: [], injected: [], routes: [], warnings: [] }
   const subagents = {
     rootOf: () => ({ id: 'session-lead' }),
     listDescendants: async () => [],
@@ -28,6 +43,28 @@ function host(options: { withCommands?: boolean } = {}): { ctx: Context; wiring:
       prepareContinuable: async () => ({}),
     }),
   }
+  const webServer = {
+    register: (route: RouteLike) => {
+      wiring.routes.push(route)
+      return () => {
+        const at = wiring.routes.indexOf(route)
+        if (at >= 0) wiring.routes.splice(at, 1)
+      }
+    },
+  }
+  const services: Record<string, unknown> = { webServer }
+  /** A scoped context: `inject` promises the named services and an effect seat. */
+  const scoped = (available: readonly string[]): Record<string, unknown> => ({
+    ...Object.fromEntries(available.map(name => [name, services[name]])),
+    get: (name: string) => (available.includes(name) ? services[name] : undefined),
+    logger: { warn: (...args: unknown[]) => { wiring.warnings.push(args.map(String).join(' ')) } },
+    effect: (callback: () => (() => void) | void) => {
+      const dispose = callback()
+      return () => {
+        if (typeof dispose === 'function') dispose()
+      }
+    },
+  })
   const ctx = {
     tools: {
       register: (definition: ToolDefinition) => {
@@ -36,29 +73,38 @@ function host(options: { withCommands?: boolean } = {}): { ctx: Context; wiring:
       },
     },
     subagents,
-    logger: { warn: () => {} },
-    effect: (callback: () => void) => {
-      callback()
-      return () => {}
+    logger: { warn: (...args: unknown[]) => { wiring.warnings.push(args.map(String).join(' ')) } },
+    effect: (callback: () => (() => void) | void) => {
+      const dispose = callback()
+      return () => {
+        if (typeof dispose === 'function') dispose()
+      }
     },
-    inject: (names: string[], callback: (scoped: unknown) => void) => {
+    get: (name: string) => services[name],
+    inject: (names: string[], callback: (context: unknown) => void) => {
       wiring.injected.push(names)
-      if (options.withCommands === false) return
-      callback({
-        commands: {
+      const available = names.filter((name) => {
+        if (name === 'commands') return options.withCommands !== false
+        if (name === 'webServer') return options.withWebServer !== false
+        return true
+      })
+      if (available.length !== names.length) return
+      if (names.includes('commands')) {
+        services.commands = {
           register: (definition: CommandDefinition) => {
             wiring.commands.push(definition)
             return () => {}
           },
-        },
-      })
+        }
+      }
+      callback(scoped(available))
     },
   }
   return { ctx: ctx as unknown as Context, wiring }
 }
 
 describe('apply', () => {
-  it('registers the swarm tools and the /swarm command', () => {
+  it('registers the swarm tools, the /swarm command, and the read route', () => {
     const { ctx, wiring } = host()
     apply(ctx)
     expect(wiring.tools.map(tool => tool.name)).toEqual([
@@ -68,8 +114,14 @@ describe('apply', () => {
       'swarm_status',
       'swarm_kill_member',
     ])
-    expect(wiring.injected).toEqual([['commands']])
+    expect(wiring.injected).toEqual([['commands'], ['webServer']])
     expect(wiring.commands.map(command => command.name)).toEqual(['swarm'])
+    expect(wiring.routes).toHaveLength(1)
+    expect(wiring.routes[0]).toMatchObject({
+      kind: 'prefix',
+      path: '/__dsh-swarm-board',
+      auth: 'required',
+    })
   })
 
   it('passes the configured provider into the command help', async () => {
@@ -96,5 +148,14 @@ describe('apply', () => {
     apply(ctx)
     expect(wiring.tools).toHaveLength(5)
     expect(wiring.commands).toHaveLength(0)
+    expect(wiring.routes).toHaveLength(1)
+  })
+
+  it('keeps the tools and the command when no web server is composed', () => {
+    const { ctx, wiring } = host({ withWebServer: false })
+    apply(ctx)
+    expect(wiring.tools).toHaveLength(5)
+    expect(wiring.commands.map(command => command.name)).toEqual(['swarm'])
+    expect(wiring.routes).toHaveLength(0)
   })
 })

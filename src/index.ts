@@ -1,10 +1,13 @@
 /**
- * dsh-swarm-board — a `/swarm` command for DeepSeek Harness.
+ * dsh-swarm-board — a `/swarm` command and a live swarm panel for DeepSeek Harness.
  *
  * `/swarm <task>` turns the conversation into a swarm coordinator: it splits
  * the task across named members, each running in its own subagent session, and
  * they coordinate on one shared board with `@name` mentions. The coordinator
  * and every member get the same five tools, scoped by the session they run in.
+ *
+ * The panel's browser half reads one route this fiber registers; the route is
+ * read-only and exists only where a web server is composed.
  *
  * The plugin holds no runtime import of a harness package; it uses the Cordis
  * context it is given and builds its messages as plain data, so a profile can
@@ -20,21 +23,36 @@ import { resolveConfig } from './config.ts'
 import type { SwarmRuntime } from './runtime.ts'
 import { SwarmStore } from './store.ts'
 import { createSwarmTools } from './tools.ts'
+import { registerSwarmRoute } from './web.ts'
 
-export const name = 'swarm'
+export const name = 'swarm-board'
 
 /** The composition must provide a tool registry and the subagent service. */
 export const inject = ['tools', 'subagents']
 
 /**
- * Register the swarm tools and the `/swarm` command.
+ * One store per process.
+ *
+ * A host-side reload re-runs `apply()` but keeps loaded modules, so keeping the
+ * record here is what lets the panel and `/swarm status` keep showing a live
+ * swarm across one. The store holds no context, session object or timer, so it
+ * cannot retain a disposed fiber; a full process restart still starts empty and
+ * is covered by catalog recovery.
+ */
+let sharedStore: SwarmStore | undefined
+
+/**
+ * Register the swarm tools, the `/swarm` command, and the panel's read route.
  * @param ctx - plugin context; every registration is an effect of this fiber.
  * @param config - the row's configuration, validated here.
  * @returns when the plugin is ready.
  */
 export function apply(ctx: Context, config?: unknown): void {
   const resolved = resolveConfig(config)
-  const store = new SwarmStore({ boardLimit: resolved.boardLimit, now: () => Date.now() })
+  // The first row's board limit owns the process-wide retention; changing it
+  // takes a host restart, which the README states.
+  sharedStore ??= new SwarmStore({ boardLimit: resolved.boardLimit, now: () => Date.now() })
+  const store = sharedStore
   const runtime: SwarmRuntime = { ctx, store, config: resolved }
 
   for (const tool of createSwarmTools(runtime)) ctx.tools.register(tool)
@@ -43,6 +61,13 @@ export function apply(ctx: Context, config?: unknown): void {
   // still gets the tools, and the command appears when a registry is composed.
   ctx.inject(['commands'], (commandCtx) => {
     commandCtx.commands.register(createSwarmCommand(runtime))
+  })
+
+  // The panel's data path is optional in the same way: a composition without a
+  // web server keeps every tool and the command, and simply has no panel.
+  ctx.inject(['webServer'], (webCtx) => {
+    const routeRuntime: SwarmRuntime = { ctx: webCtx, store, config: resolved }
+    webCtx.effect(() => registerSwarmRoute(routeRuntime), 'swarm-board: snapshot route')
   })
 }
 
