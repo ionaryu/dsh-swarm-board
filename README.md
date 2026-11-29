@@ -2,7 +2,7 @@
 
 ## Summary
 
-DeepSeek Harness can already run several agents, but a conversation has no way to hand one task to a team and watch them work. This plugin adds the missing command: `/swarm <task>` turns the current conversation into a **coordinator**, which splits the task across named members that each run in their own subagent session and coordinate on **one shared board** with `@name` mentions. A member that finishes goes idle instead of away, a mention wakes it again, and its completion notice brings the coordinator back. The swarm lives in the transcript: every board post, brief, and member result is a normal session message, so there is nothing extra to install on the client.
+DeepSeek Harness can already run several agents, but a conversation has no way to hand one task to a team and watch them work. This plugin adds the missing command: `/swarm <task>` turns the current conversation into a **coordinator**, which splits the task across named members that each run in their own subagent session and coordinate on **one shared board** with `@name` mentions. A member that finishes goes idle instead of away, a mention wakes it again, and its completion notice brings the coordinator back. The swarm needs nothing installed on the client: the coordinator brief, every delivered post, and every member result are ordinary session messages.
 
 ## Table of Contents
 
@@ -33,13 +33,17 @@ In the Web GUI, **Plugins** → **Add plugin** installs a local directory the sa
 | Command | What it does |
 |---|---|
 | `/swarm <task>` | Starts a swarm. The coordinator gets instructions and splits the task into members. |
-| `/swarm status` | Shows members, their activity, and the newest board post. |
-| `/swarm stop` | Interrupts every member, disposes its execution, and closes the swarm. |
+| `/swarm status` | Shows the members, their activity, and the newest board post. |
+| `/swarm stop` | Removes every live member, reports any session it could not confirm stopped, and closes the swarm. |
 | `/swarm` | Help, plus whether this conversation already owns a swarm. |
 
-One swarm runs per conversation at a time. Only the conversation root can coordinate; a delegated member is refused.
+One swarm runs per conversation at a time, and only the conversation root can start, inspect, or stop it; a delegated member is refused.
 
-The `/swarm` result line appears in the Chat tab. The coordinator brief itself is a plugin-attributed message, so the Chat tab leaves it out and the **Trajectory** view shows its full text.
+A swarm starts only on a subagent provider that can take a follow-up message, because a mention is a follow-up: the provider must implement `prepareContinuable`, which `spawn` and `fork` do. A one-shot provider — such as ACP, Codex, or Claude Code, or any provider registered without it — cannot run members, so `/swarm <task>` refuses to start on one and names the reason instead of failing on the first mention. `swarm_add_member` re-checks, because a provider row can be added or removed after the plugin loads.
+
+`/swarm status` answers with one of three states: no swarm in this conversation (no record, and nothing the catalog can rebuild), a swarm with `Members: none.`, or one line per member with role, activity, and session id. Any catalog branch the read could not describe gets its own `Unreadable:` line naming the branch, its reason (`corrupt`, `unsupported`, or `unavailable`), and what that reason means for the listing, so an unreadable branch never reads as an absent member. A swarm rebuilt after a reload also says that its board history was not restored.
+
+The `/swarm` result line appears in the Chat tab. The coordinator brief is a plugin-attributed `instructions`-form message, so the conversation shows it as context rather than as a human turn, and the **Trajectory** view shows its full text.
 
 ### Configuration
 
@@ -47,12 +51,13 @@ Every field is optional and validated when the row loads.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `provider` | `spawn` | Subagent provider that runs members. Use `fork` for children that inherit the conversation, or an external provider for one-shot work. |
+| `provider` | `spawn` | Subagent provider that runs members. It must support `prepareContinuable`; `fork` makes children inherit the conversation. |
 | `maxMembers` | `8` | Live member ceiling for one swarm (1–32). |
-| `boardLimit` | `200` | Retained board posts per swarm (20–2000); oldest dropped first. |
+| `boardLimit` | `200` | Retained board posts per swarm (20–2000); oldest dropped first, and read and status report the window still held and the count dropped. |
 | `maxBriefChars` | `8000` | Longest member brief accepted (200–20000). |
 | `maxTaskChars` | `8000` | Longest swarm task accepted (200–20000). |
-| `maxPostChars` | `4000` | Longest single board post accepted (200–8000). |
+| `maxPostChars` | `4000` | Longest single board post accepted, and the text bound of every board view (200–8000). |
+| `maxReadChars` | `48000` | Character budget for one board page, so a read cannot return the whole board (4000–200000, and it must cover `maxPostChars`). It trims older posts rather than clipping a kept one, so a page carrying one post larger than the budget still returns it whole, marked only by `(read budget reached)` in the header. |
 | `agentPreset` | — | Agent preset every member starts from, when the provider supports presets. |
 | `childModel` | — | Model every member starts on, when the provider supports route selection. |
 | `childReasoningEffort` | — | Reasoning effort for members. |
@@ -74,9 +79,17 @@ The plugin registers five tools; the coordinator and its members see the same on
 |---|---|
 | `swarm_add_member` | Starts one named member (`name`, `role`, `brief`, optional `model`). Coordinator only. |
 | `swarm_post` | Posts to the board and wakes the members named in `to` or mentioned as `@name`. |
-| `swarm_read` | Reads the board, optionally from a sequence number or filtered by member. |
-| `swarm_status` | Shows title, task, members with activity, and the newest post. |
-| `swarm_kill_member` | Stops and removes one member. Coordinator only. |
+| `swarm_read` | Reads the newest posts the board still holds, filtered by sequence or by sender and recipient. |
+| `swarm_status` | Shows title, task, members with activity, unreadable branches, and the newest post. |
+| `swarm_kill_member` | Removes one member and reports what each stop step confirmed. Coordinator only. |
+
+A name is lowercased and then validated with the subagent runtime's own rule: a lowercase letter, then up to 31 more lowercase letters, digits, or `-` — 32 characters at most. `lead` (the coordinator), `coordinator`, `swarm` (the name runtime notices are posted from), `user`, `human`, and the group aliases `all`, `everyone`, `workers`, `verifiers`, `monitors` are reserved. A name must also be unused in the swarm and unused by any direct child the coordinator already has: the subagent catalog is append-only, so removing a member never frees its name, and replacement work needs a different one. `swarm_add_member` also refuses a member beyond `maxMembers` and refuses while every subagent slot is busy.
+
+`swarm_post` records what each delivery returned: the recipient's name and session id, `delivered` or `failed`, and on failure the harness error code with a short reason. The result repeats that record, so silence never looks like success — a post that reached nobody says so, a post addressed only to its own sender says it woke nobody, and a mention of an unknown name or of a removed member is reported rather than delivered. `swarm_read` and `swarm_status` append the same failure note to the post they show. A post with no recipients stays on the board and wakes nobody.
+
+`swarm_read` returns the newest posts the board still holds, oldest first: `since` sets a sequence floor, `mentioning` keeps the posts one name sent or received, and `limit` defaults to 40 and caps at 100. The page is also bounded by `maxReadChars`, which keeps the newest posts and always keeps at least one, but the budget is a target rather than a ceiling: it trims older posts, never clips a post it keeps, and a page whose single post is already that large still returns that post whole, with the header and any delivery note pushing the page slightly over. The header prints the retained window (`the board holds #3–#22 of #22 written`), the posts the board limit dropped, and `(read budget reached)` when the budget trimmed the page or what it kept still exceeds it; `swarm_status` prints the same window.
+
+`swarm_kill_member` marks the member removed and unhooks its session from the swarm before it stops anything, so that session's board tools are refused from that moment and its name stays taken. The result reports each step separately: whether a running turn had the cancel signal issued, and whether the activation's teardown resolved. A member rebuilt from the catalog has no activation handle left to release, so the only confirmation available for it is a catalog read after the cancel signal. When the result cannot confirm that the session stopped, it says so, gives the reason, and says the session may still be running. Removing a member does not free its name.
 
 -----
 
@@ -88,11 +101,11 @@ The plugin registers five tools; the coordinator and its members see the same on
 
 `src/index.ts` validates the row's configuration and registers the tools on `ctx.tools`, then registers the command inside `ctx.inject(['commands'], …)` so a headless composition keeps the tools without a command surface. The plugin declares `inject = ['tools', 'subagents']`.
 
-`src/command.ts` owns `/swarm`. Starting a swarm creates the records in `src/store.ts` and submits the coordinator brief with `agent.steer`, so the command itself creates no model turn and the coordinator work is an ordinary conversation step. `status` and `stop` read or tear down the same records without submitting anything.
+`src/command.ts` owns `/swarm`. Starting a swarm creates the records in `src/store.ts` and submits the coordinator brief with `agent.steer`, so the command itself creates no model turn and the coordinator work is an ordinary conversation step. `status` and `stop` read or tear down the same records without submitting anything, including a swarm rebuilt from the catalog after a reload.
 
-`src/tools.ts` implements the five tools over the public subagent service. `swarm_add_member` calls `ctx.subagents.startActivation` with `delivery: 'parent'`, so the coordinator receives the runtime's own completion notice; the returned activation is retained so removal can `interrupt` and `dispose` it. `swarm_post` numbers the post, resolves recipients in `src/mentions.ts`, and delivers it to each one with `ctx.subagents.sendMessage`, which stamps the durable `agent-message` source and wakes an idle member. Posts that mention nobody stay on the board and wake nobody.
+`src/tools.ts` implements the five tools over the public subagent service. `swarm_add_member` checks the provider, the name, the member ceiling, and the tree's free subagent slots, then calls `ctx.subagents.startActivation` with `delivery: 'parent'`, so the coordinator receives the runtime's own completion notice; the returned activation is retained so removal can `interrupt` and `dispose` it. `swarm_post` numbers the post, resolves recipients in `src/mentions.ts`, delivers one message per recipient with `ctx.subagents.sendMessage`, and stores the per-recipient outcome on the post. `swarm_read` fits the selected posts to `maxReadChars` before rendering them.
 
-`src/runtime.ts` maps a calling session to its swarm: the coordinator by the swarm's owner id, a member by its recorded child id. When a process restart has emptied the in-memory index, a member is re-adopted from `ctx.subagents.namesOf` and `rootOf`, so its board tools keep working.
+`src/runtime.ts` maps a calling session to its swarm: the coordinator by the swarm's owner id, a member by its recorded child id. When this process has no record, the swarm is rebuilt from the subagent catalog the coordinator's session owns: `rootOf` resolves the live tree root, `listDescendants` reads that root's `subagentCatalog` projection without loading an Agent, and only direct children labelled `worker`, `verifier`, or `monitor` become members. The rebuild needs at least one such child and never starts or wakes anyone. A module-scope record of stopped tree roots and removed sessions keeps recovery from undoing a `/swarm stop` or a removal inside the same process, because the catalog itself is append-only and still lists both.
 
 The plugin keeps no runtime import of a harness package. Messages are built with `crypto.randomUUID()` in `src/message.ts`, which declares its own `swarm` source kind into the merge-extensible message source map; `@deepseek-ai/*` appears only in type positions and dev dependencies. A profile can therefore resolve harness packages however it likes without the plugin loading a second copy.
 
@@ -107,7 +120,7 @@ The plugin keeps no runtime import of a harness package. Messages are built with
 
 #### What the model sees
 
-`/swarm <task>` submits one user-role message attributed to the plugin: the swarm title, the task verbatim, and the coordination rules (one member per non-colliding piece, brief format, one verifier per two to four workers, board-only communication, end the turn instead of polling, one consolidated report). Later turns arrive as relay messages from members, as the runtime's completion notices, and as tool results.
+`/swarm <task>` submits one user-role message attributed to the plugin: the swarm title, the task verbatim, and the coordination rules (one member per non-colliding piece, brief format, one verifier per two to four workers that must name the command it ran and that command's exit status, board-only communication, end the turn instead of polling, one consolidated report), plus the membership rules `swarm_add_member` enforces: the name rule and the live-member ceiling. Later turns arrive as relay messages from members, as the runtime's completion notices, and as tool results.
 
 #### Token effect
 
@@ -121,7 +134,7 @@ The brief is append-only after the existing history. Tool schemas are fixed at r
 
 #### What the model sees
 
-Each member starts from its brief: its name, role, the coordinator's name, the swarm task, its own ownership and no-touch rules, the board rules, and its role-specific rule. It sees the tools, never the conversation.
+Each member starts from its brief: its name, role, the coordinator's name, the swarm task, its own ownership and no-touch rules, the roster of members that existed when it was added, the board rules, and its role-specific rule. It sees the tools, never the conversation.
 
 #### Token effect
 
@@ -135,7 +148,7 @@ Independent of the parent's prefix.
 
 #### What the model sees
 
-Five schemas with one line of behavior and parameter rules on the parameters. Results are text: delivery outcomes, board pages, and status lines.
+Five schemas with one line of behavior and parameter rules on the parameters. Results are text: delivery outcomes, board pages, status lines with their unreadable branches, and removal reports.
 
 #### Token effect
 
@@ -145,10 +158,10 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **The board index is per process.** Numbering, member roles, and recovered names live in memory; after a host restart, `swarm_read` starts empty and `/swarm status` reports no swarm, although every delivered post remains in the session logs. The coordinator's own swarm cannot be re-adopted.
-- **Member names stay reserved in the conversation.** A member's child session outlives its swarm, so adding a second member with a name an earlier swarm used is refused with an explicit message; pick another name.
+- **The board lives in one process, and recovery restores membership only.** Numbering, post text, briefs, activity, and activation handles are in memory. When the process loses them, the swarm is rebuilt from the coordinator session's durable subagent catalog, which needs a live tree root and at least one direct child labelled `worker`, `verifier`, or `monitor`: a swarm that never added a member leaves nothing to rebuild, and a session whose tree root is not resident — a member session after a host restart, or a session outside any tree — gets the documented refusal instead of a fabricated swarm. What comes back is names, roles, and session ids: the title becomes `(recovered swarm)`, the task text and every brief are unavailable, and the board starts empty, which status says explicitly rather than letting an empty board read as "nothing happened". The memory that keeps recovery from reviving a stopped swarm or a removed member is per process too, so a plugin reload honours it and a host restart does not; starting a new swarm in the conversation clears its own stop.
+- **Member names stay reserved in the conversation.** A member's child session outlives its swarm, and the catalog never forgets a name, so adding a second member with a name an earlier swarm here used is refused with an explicit message; pick another name.
 - **No automatic monitor.** The `monitor` role exists and is briefed, but nothing wakes it on a quiet board; the coordinator must mention it.
 - **Members share the workspace.** No per-member working copies are created, so overlapping edits collide exactly as they would with parallel subagents.
 - **Board tools must reach the member's preset.** The plugin registers them at profile scope, which every agent inherits; a member preset that restricts tools would leave the member unable to post, and it would fall back to its final summary in the completion notice.
-- **Continuable providers only.** Mentions wake members on in-process `spawn`/`fork` children. An external provider (ACP, Codex, Claude Code) runs one task and cannot take follow-up messages, so verifier hand-backs do not work there.
 - **One swarm per conversation**, and only the conversation root can start or remove members.
+- **Deferred work, not present in this version:** board persistence to JSONL, so the board outlives the process; refusal of overlapping write scopes at add time, so no-touch rules stop being brief text; per-worker worktrees; a wait that parks a member at zero idle tokens until a mention arrives; a verifier command gate that refuses a completion naming no command and exit status; and lazy tool surfacing that registers the five tools only once a swarm starts.
