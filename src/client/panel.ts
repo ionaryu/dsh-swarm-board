@@ -4,6 +4,12 @@
  * One poll loop per mounted panel: 2 s while the document is visible, skipped
  * while it is hidden, and disposed with the component (which is itself mounted
  * only while this panel is the selected main panel).
+ *
+ * Every string comes from `props.translate`, the translator this plugin binds
+ * for its own namespace. The panel deliberately does not read a synthesized
+ * `t` seat: an installed bundle's declared `locale` namespace does not resolve
+ * through the shell's seat, and the sidebar label proves the dictionaries and
+ * `bind()` themselves are fine.
  * @module dsh-swarm-board/client/panel
  */
 
@@ -13,6 +19,7 @@ import { fetchSnapshot } from './api.ts'
 import type { UseSessions } from './context.ts'
 import {
   activityLabelKey,
+  briefOf,
   chipLabelKey,
   clockTime,
   countsLine,
@@ -24,6 +31,8 @@ import {
   runningLine,
   shortSession,
   statusChip,
+  taskOf,
+  titleOf,
 } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
@@ -33,14 +42,18 @@ import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts
 /** How often one visible panel re-reads the host. */
 export const POLL_INTERVAL_MS = 2_000
 
-/** Props the panel is composed with: framework seats plus this plugin's inject face. */
-export interface SwarmPanelProps {
-  /** Selector hook over the Session list (root-scope standard prop). */
-  readonly useSessions: UseSessions
-  /** Translate function bound to this plugin's namespace (`locale` registration option). */
-  readonly t: SwarmTranslate
+/** The panel's injected face. */
+export interface SwarmPanelInjected {
+  /** Translator bound to this plugin's namespace by the browser half itself. */
+  readonly translate: SwarmTranslate
   /** Navigate the main column to another conversation, when the shell offers it. */
   readonly openSession?: (sessionId: string) => void
+}
+
+/** Props the panel is composed with: the injected face plus framework seats. */
+export interface SwarmPanelProps extends SwarmPanelInjected {
+  /** Selector hook over the Session list (root-scope standard prop). */
+  readonly useSessions: UseSessions
 }
 
 /**
@@ -49,7 +62,7 @@ export interface SwarmPanelProps {
  * @returns the panel element.
  */
 export function SwarmPanel(props: SwarmPanelProps): ReactElement {
-  const t = props.t
+  const t = props.translate
   const mainView = props.useSessions(mainViewSessionId)
   const stored = useMemo(
     () => (mainView === undefined ? readStoredSessionId(domStorage()) : undefined),
@@ -172,13 +185,18 @@ function othersState(
 /** One live swarm: header, running line, members, board and footer. */
 function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate): unknown[] {
   const chip = statusChip(swarm)
+  const title = titleOf(swarm, t)
+  const task = taskOf(swarm, t)
   const nodes: unknown[] = [
     h('header', { className: 'sb-head', key: 'head' },
       h('div', { className: 'sb-titleRow' },
-        h('h1', { className: 'sb-title', title: swarm.title }, swarm.title),
+        h('h1', { className: 'sb-title', title }, title),
         h('span', { className: 'sb-chip', 'data-status': chip }, t(chipLabelKey(chip))),
       ),
-      h('p', { className: 'sb-task', title: swarm.task }, swarm.task),
+      // The recovered state is the chip plus this one line; the host's own
+      // parentheticals never reach the reader.
+      swarm.recovered ? h('p', { className: 'sb-recoveredNote' }, t('recoveredNote')) : null,
+      h('p', { className: 'sb-task', title: task }, task),
       h('p', { className: 'sb-counts' }, countsLine(swarm, t)),
     ),
     h('p', {
@@ -188,7 +206,7 @@ function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate)
     }, runningLine(swarm, t)),
     h('ul', { className: 'sb-members', key: 'members' },
       coordinatorRow(swarm, t),
-      ...swarm.members.map(member => memberRow(member, swarm, t)),
+      ...swarm.members.map(member => memberRow(member, t)),
     ),
     boardState(body, swarm, t),
   ]
@@ -216,9 +234,9 @@ function coordinatorRow(swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
   )
 }
 
-/** One member: name, role, state, its brief, and the session it runs in. */
-function memberRow(member: SnapshotMember, swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
-  const brief = swarm.recovered ? t('briefUnavailable') : member.brief
+/** One member: name, role, state, its brief as secondary detail, and its session. */
+function memberRow(member: SnapshotMember, t: SwarmTranslate): ReactElement {
+  const brief = briefOf(member, t)
   return h('li', { className: 'sb-member', key: member.name, 'data-state': member.state },
     h('div', { className: 'sb-memberHead' },
       h('span', { className: 'sb-name' }, `@${member.name}`),
@@ -230,13 +248,19 @@ function memberRow(member: SnapshotMember, swarm: SnapshotSwarm, t: SwarmTransla
         title: member.activity === 'unknown' ? t('stateUnknown') : undefined,
       }, t(memberStateKey(member.state))),
     ),
-    h('p', { className: 'sb-goal' }, t('goalLabel')),
-    h('p', { className: 'sb-brief', title: member.briefTruncated ? brief : undefined }, brief),
+    h('p', {
+      className: 'sb-brief',
+      title: member.briefTruncated && !member.briefRecovered ? brief : undefined,
+    },
+    h('span', { className: 'sb-goal' }, t('goalLabel')),
+    ' ',
+    brief,
+    ),
     h('p', { className: 'sb-session', title: member.sessionId }, t('session', { id: shortSession(member.sessionId) })),
   )
 }
 
-/** The board: newest post first, each with its failed deliveries. */
+/** The board: a feed card, newest post first, each with its failed deliveries. */
 function boardState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
   const posts = [...swarm.posts].reverse()
   const nodes: unknown[] = [h('h2', { className: 'sb-subhead', key: 'subhead' }, t('board'))]

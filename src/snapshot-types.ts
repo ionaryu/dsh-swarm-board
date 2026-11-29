@@ -49,6 +49,8 @@ export interface SnapshotMember {
   readonly brief: string
   /** The brief was cut at `brief` characters. */
   readonly briefTruncated: boolean
+  /** The brief is the recovery placeholder: the original was lost with the store. */
+  readonly briefRecovered: boolean
   readonly createdAt: number
 }
 
@@ -110,6 +112,10 @@ export interface SnapshotSwarm {
   readonly status: SnapshotStatus
   /** Membership was rebuilt from the subagent catalog after a reload. */
   readonly recovered: boolean
+  /** The title is the recovery placeholder, so the panel shows its own headline. */
+  readonly recoveredTitle: boolean
+  /** The task text is the recovery placeholder. */
+  readonly recoveredTask: boolean
   readonly createdAt: number
   readonly coordinator: {
     readonly sessionId: string

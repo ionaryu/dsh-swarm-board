@@ -42,8 +42,8 @@ export interface SlotOptions {
   readonly locale?: string
   /** Display label, re-read on every projection so it follows the locale. */
   readonly label?: () => string
-  /** Registrant face merged into the component props. */
-  readonly inject?: () => Record<string, unknown>
+  /** Registrant face whose members the renderer merges into the component props. */
+  readonly inject?: () => object
 }
 
 /** The slot registry. */

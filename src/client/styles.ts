@@ -45,6 +45,14 @@ const CSS = `
 .sb-chip[data-status='active'] { color: var(--dsw-alias-state-success-primary); }
 .sb-chip[data-status='closed'] { color: var(--dsw-alias-label-tertiary); }
 .sb-chip[data-status='recovered'] { color: var(--dsw-alias-state-warn-primary); }
+.sb-recoveredNote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--dsw-alias-state-warn-primary);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}
 .sb-task {
   margin: 0;
   color: var(--dsw-alias-label-secondary);
@@ -79,9 +87,8 @@ const CSS = `
 .sb-state[data-state='running'] { color: var(--dsw-alias-state-success-primary); }
 .sb-state[data-state='waiting'] { color: var(--dsw-alias-state-warn-primary); }
 .sb-state[data-unknown='true'] { color: var(--dsw-alias-label-caption); }
-.sb-goal { margin: 6px 0 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 .sb-brief {
-  margin: 2px 0 0;
+  margin: 6px 0 0;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
   display: -webkit-box;
@@ -90,10 +97,30 @@ const CSS = `
   overflow: hidden;
   word-break: break-word;
 }
+.sb-goal {
+  margin-right: 6px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-caption);
+}
 .sb-session { margin: 4px 0 0; font-size: 11px; color: var(--dsw-alias-label-caption); }
-.sb-board { display: flex; flex-direction: column; }
-.sb-feed { margin: 0; padding: 0; list-style: none; }
-.sb-post { padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l1); }
+.sb-board {
+  display: flex;
+  flex-direction: column;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.sb-feed {
+  margin: 0;
+  padding: 2px 12px;
+  list-style: none;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
+}
+.sb-post { padding: 10px 0; }
+.sb-post + .sb-post { border-top: 1px solid var(--dsw-alias-border-l1); }
 .sb-postHead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .sb-seq { font-size: 11px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
 .sb-speaker { font-weight: 600; font-size: 12px; }

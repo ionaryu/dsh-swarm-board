@@ -86,8 +86,19 @@ describe('apply', () => {
     expect(icon.options).toMatchObject({ id: PANEL_ID, order: PANEL_ORDER, locale: NS })
     expect(icon.options.label?.()).toBe('Swarm')
     const panel = entries[1]!
-    expect(panel.options).toMatchObject({ key: PANEL_ID, locale: NS })
+    expect(panel.options).toMatchObject({ key: PANEL_ID })
     expect(typeof panel.options.inject).toBe('function')
+    // The panel declares no locale namespace: its strings come from the
+    // injected translator, not from a shell-synthesized seat.
+    expect(panel.options.locale).toBeUndefined()
+  })
+
+  it('injects its own translator into the panel', () => {
+    const { ctx, entries } = fakeContext()
+    apply(ctx)
+    const injected = entries[1]?.options.inject?.() as { translate?: (key: string) => string }
+    expect(typeof injected.translate).toBe('function')
+    expect(injected.translate?.('panel')).toBe('Swarm')
   })
 
   it('installs the stylesheet as one effect', () => {
@@ -118,7 +129,10 @@ describe('apply', () => {
     const openSession = vi.fn()
     const { ctx, entries } = fakeContext({ workspace: { openSession } })
     apply(ctx)
-    const injected = entries[1]?.options.inject?.() as { openSession?: (id: string) => void }
+    const injected = entries[1]?.options.inject?.() as {
+      openSession?: (id: string) => void
+      translate?: (key: string) => string
+    }
     injected.openSession?.('session-2')
     expect(openSession).toHaveBeenCalledWith('session-2')
   })

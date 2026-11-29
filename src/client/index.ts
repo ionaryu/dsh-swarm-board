@@ -11,7 +11,7 @@
 import type { ClientContext, LocaleService } from './context.ts'
 import { SwarmIcon } from './icon.ts'
 import { NS, translatorFor } from './locales.ts'
-import { SwarmPanel } from './panel.ts'
+import { SwarmPanel, type SwarmPanelInjected } from './panel.ts'
 import { dropStyles, ensureStyles } from './styles.ts'
 
 /** Panel id: the sidebar list id and the `main` key are the same string. */
@@ -62,10 +62,14 @@ export function apply(ctx: ClientContext): void {
     label: () => t('panel'),
   }, SwarmIcon))
 
+  // The panel gets our own translator through the inject face instead of the
+  // shell's synthesized `t` seat: an installed bundle's declared namespace does
+  // not resolve through that seat, and `bind()` itself is what the sidebar
+  // label already proves works. No `locale` option here, so no seat is
+  // synthesized for this entry at all.
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
-    locale: NS,
-    inject: () => ({ openSession }),
+    inject: (): SwarmPanelInjected => ({ translate: t, openSession }),
   }, SwarmPanel))
 }

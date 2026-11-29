@@ -8,6 +8,39 @@
 import type { SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
 import type { SwarmKey, SwarmTranslate } from './locales.ts'
 
+/**
+ * The swarm's headline.
+ *
+ * A swarm rebuilt from the catalog carries a host placeholder instead of its
+ * lost title, and that placeholder is not copy a reader should ever see.
+ * @param swarm - the swarm view.
+ * @param t - translate function.
+ * @returns the title text.
+ */
+export function titleOf(swarm: SnapshotSwarm, t: SwarmTranslate): string {
+  return swarm.recoveredTitle ? t('recoveredTitle') : swarm.title
+}
+
+/**
+ * The swarm's task text, or the recovered explanation when the original is gone.
+ * @param swarm - the swarm view.
+ * @param t - translate function.
+ * @returns the task text.
+ */
+export function taskOf(swarm: SnapshotSwarm, t: SwarmTranslate): string {
+  return swarm.recoveredTask ? t('recoveredTask') : swarm.task
+}
+
+/**
+ * One member's brief, or its explanation when only the placeholder came back.
+ * @param member - the member view.
+ * @param t - translate function.
+ * @returns the brief text.
+ */
+export function briefOf(member: SnapshotSwarm['members'][number], t: SwarmTranslate): string {
+  return member.briefRecovered ? t('briefUnavailable') : member.brief
+}
+
 /** Which status chip the header shows. */
 export type StatusChip = 'active' | 'closed' | 'recovered'
 

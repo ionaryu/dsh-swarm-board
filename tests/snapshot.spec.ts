@@ -192,6 +192,37 @@ describe('buildSwarmView', () => {
     expect(view.posts[0]?.notice).toBe(true)
     expect(view.unreadable).toEqual([{ sessionId: 'child-9', reason: 'corrupt', path: 'parser/sub' }])
   })
+
+  it('flags the recovery placeholders so the panel can show its own copy', () => {
+    const { store } = build()
+    const swarm = store.create({
+      title: '(recovered swarm)',
+      task: '(task text unavailable after reload)',
+      coordinatorId: 'coordinator',
+      provider: 'spawn',
+      recovered: true,
+    })
+    store.addMember(swarm, {
+      name: 'parser',
+      role: 'worker',
+      sessionId: 'child-1',
+      brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
+      createdAt: NOW,
+      state: 'waiting',
+    })
+    const view = buildSwarmView(swarm, report({}), { posts: 50, textChars: 800, briefChars: 320, boardLimit: 50 })
+    expect(view.recovered).toBe(true)
+    expect(view.recoveredTitle).toBe(true)
+    expect(view.recoveredTask).toBe(true)
+    expect(view.members[0]?.briefRecovered).toBe(true)
+    // A live swarm keeps its real title, task and briefs unflagged.
+    const live = swarmOf(store)
+    store.addMember(live, { name: 'docs', role: 'worker', sessionId: 'child-2', brief: 'Own the docs', createdAt: NOW, state: 'running' })
+    const liveView = buildSwarmView(live, report({}), { posts: 50, textChars: 800, briefChars: 320, boardLimit: 50 })
+    expect(liveView.recoveredTitle).toBe(false)
+    expect(liveView.recoveredTask).toBe(false)
+    expect(liveView.members[0]?.briefRecovered).toBe(false)
+  })
 })
 
 describe('readSnapshot', () => {

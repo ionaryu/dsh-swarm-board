@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { SnapshotPost, SnapshotSwarm } from '../src/snapshot-types.ts'
 import {
   activityLabelKey,
+  briefOf,
   chipLabelKey,
   clockTime,
   countsLine,
@@ -17,6 +18,8 @@ import {
   runningLine,
   shortSession,
   statusChip,
+  taskOf,
+  titleOf,
 } from '../src/client/format.ts'
 import { dictionaryTranslator, en, ko } from '../src/client/locales.ts'
 
@@ -31,6 +34,8 @@ function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm {
     provider: 'spawn',
     status: 'active',
     recovered: false,
+    recoveredTitle: false,
+    recoveredTask: false,
     createdAt: 1,
     coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running' },
     board: { written: 0, heldFirst: 0, heldLast: 0, dropped: 0, limit: 200 },
@@ -65,6 +70,44 @@ describe('status chip', () => {
     expect(chipLabelKey('active')).toBe('statusActive')
     expect(EN(chipLabelKey('recovered'))).toBe('Recovered')
     expect(KO(chipLabelKey('closed'))).toBe('중지됨')
+  })
+})
+
+describe('recovered copy', () => {
+  it('replaces the host parentheticals with the panel\'s own copy', () => {
+    const recovered = swarmView({
+      recovered: true,
+      recoveredTitle: true,
+      recoveredTask: true,
+      title: '(recovered swarm)',
+      task: '(task text unavailable after reload)',
+    })
+    expect(titleOf(recovered, EN)).toBe('Recovered swarm')
+    expect(taskOf(recovered, EN)).toBe('The original task text is gone after the reload.')
+    expect(titleOf(recovered, KO)).toBe('복구된 스웜')
+    expect(taskOf(recovered, KO)).toBe('다시 불러온 뒤라 원래 작업 내용이 남아 있지 않습니다.')
+  })
+
+  it('keeps a live title and task verbatim', () => {
+    const live = swarmView()
+    expect(titleOf(live, EN)).toBe('Audit trail')
+    expect(taskOf(live, EN)).toBe('Add an audit trail')
+  })
+
+  it('replaces a recovered brief but keeps a restated one', () => {
+    const recovered: SnapshotSwarm['members'][number] = {
+      name: 'parser',
+      role: 'worker',
+      state: 'waiting',
+      activity: 'unknown',
+      sessionId: 'child-1',
+      brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
+      briefTruncated: false,
+      briefRecovered: true,
+      createdAt: 1,
+    }
+    expect(briefOf(recovered, EN)).toBe('This member was recovered after a reload, so its brief is gone.')
+    expect(briefOf({ ...recovered, brief: 'Own the parser', briefRecovered: false }, EN)).toBe('Own the parser')
   })
 })
 

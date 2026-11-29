@@ -32,14 +32,20 @@ export interface SwarmRuntime {
 /** A session id in the branding the subagent service expects. */
 export type SessionIdLike = Parameters<Context['subagents']['sendMessage']>[1]
 
-/** Title a swarm reports when its record was rebuilt from the catalog. */
-const RECOVERED_TITLE = '(recovered swarm)'
+/**
+ * Title a swarm reports when its record was rebuilt from the catalog.
+ *
+ * The panel compares a swarm's title with this value to decide whether it has
+ * its own recovered copy to show instead, so the placeholder never reaches a
+ * reader as body text.
+ */
+export const RECOVERED_TITLE = '(recovered swarm)'
 
 /** Task a swarm reports when its record was rebuilt from the catalog. */
-const RECOVERED_TASK = '(task text unavailable after reload)'
+export const RECOVERED_TASK = '(task text unavailable after reload)'
 
 /** Brief each recovered member carries: its original brief lived in the lost store. */
-const RECOVERED_BRIEF = '(brief unavailable after reload; ask the coordinator to restate the work)'
+export const RECOVERED_BRIEF = '(brief unavailable after reload; ask the coordinator to restate the work)'
 
 /**
  * Tree roots a human stopped in this process.

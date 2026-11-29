@@ -17,7 +17,9 @@ export const NS = 'swarm-board'
 export const en = {
   panel: 'Swarm',
   loading: 'Reading the swarm',
-  taskLabel: 'Task',
+  recoveredTitle: 'Recovered swarm',
+  recoveredTask: 'The original task text is gone after the reload.',
+  recoveredNote: 'Rebuilt from the subagent catalog after a reload: briefs and the board history are gone.',
   members: '{count} members',
   membersOne: '1 member',
   membersNone: 'No members yet',
@@ -78,7 +80,9 @@ export type SwarmDictionary = { readonly [K in SwarmKey]: string }
 export const ko: SwarmDictionary = {
   panel: '스웜',
   loading: '스웜을 읽는 중',
-  taskLabel: '작업',
+  recoveredTitle: '복구된 스웜',
+  recoveredTask: '다시 불러온 뒤라 원래 작업 내용이 남아 있지 않습니다.',
+  recoveredNote: '다시 불러온 뒤 서브에이전트 카탈로그로 복구했습니다. 브리프와 보드 기록은 남아 있지 않습니다.',
   members: '멤버 {count}명',
   membersOne: '멤버 1명',
   membersNone: '아직 멤버가 없습니다',

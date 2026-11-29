@@ -10,7 +10,14 @@
 
 import { COORDINATOR_NAME } from './mentions.ts'
 import { clip, effectiveState, type StatusReport } from './prompt.ts'
-import { memberActivity, recoverFromRoot, type SwarmRuntime } from './runtime.ts'
+import {
+  memberActivity,
+  RECOVERED_BRIEF,
+  RECOVERED_TASK,
+  RECOVERED_TITLE,
+  recoverFromRoot,
+  type SwarmRuntime,
+} from './runtime.ts'
 import type { BoardPost, DeliveryOutcome, Swarm, SwarmMember, UnreadableBranch } from './types.ts'
 import type {
   SnapshotBoard,
@@ -232,6 +239,10 @@ export function buildSwarmView(
     provider: swarm.provider,
     status: swarm.closed ? 'closed' : 'active',
     recovered: swarm.recovered,
+    // The placeholders are host text; these flags let the panel replace them
+    // with its own localized copy instead of printing a parenthetical.
+    recoveredTitle: swarm.title === RECOVERED_TITLE,
+    recoveredTask: swarm.task === RECOVERED_TASK,
     createdAt: swarm.createdAt,
     coordinator: {
       sessionId: swarm.coordinatorId,
@@ -259,6 +270,7 @@ function memberView(member: SwarmMember, report: StatusReport, briefChars: numbe
     sessionId: member.sessionId,
     brief,
     briefTruncated: brief !== member.brief,
+    briefRecovered: member.brief === RECOVERED_BRIEF,
     createdAt: member.createdAt,
   }
 }
