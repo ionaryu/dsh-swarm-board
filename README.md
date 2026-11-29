@@ -1,4 +1,4 @@
-# dsh-swarm
+# dsh-swarm-board
 
 ## Summary
 
@@ -20,7 +20,7 @@ DeepSeek Harness can already run several agents, but a conversation has no way t
 
 ```sh
 # From GitHub: the repository commits its built lib/index.js, so no build runs.
-dsh plugin --profile web add github:ionaryu/dsh-swarm
+dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 
 # From a local checkout — the path used during development.
 dsh plugin --profile web add file:E:/dsh-plugins/dsh-swarm

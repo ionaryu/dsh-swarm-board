@@ -1,6 +1,6 @@
 {
-  "name": "dsh-swarm",
-  "version": "0.2.2",
+  "name": "dsh-swarm-board",
+  "version": "0.3.0",
   "description": "Adds a /swarm command: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
   "license": "MIT",
   "publishConfig": {
@@ -8,12 +8,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ionaryu/dsh-swarm.git"
+    "url": "git+https://github.com/ionaryu/dsh-swarm-board.git"
   },
   "bugs": {
-    "url": "https://github.com/ionaryu/dsh-swarm/issues"
+    "url": "https://github.com/ionaryu/dsh-swarm-board/issues"
   },
-  "homepage": "https://github.com/ionaryu/dsh-swarm#readme",
+  "homepage": "https://github.com/ionaryu/dsh-swarm-board#readme",
   "author": "SwinT",
   "type": "module",
   "main": "lib/index.js",
