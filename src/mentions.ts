@@ -1,0 +1,136 @@
+/**
+ * Mention parsing and recipient resolution for the shared board.
+ *
+ * A board post reaches the members it mentions; everything else stays on the
+ * board for `swarm_read`. Mentions are resolved against the live membership,
+ * so a removed member is reported instead of silently skipped.
+ * @module dsh-swarm/mentions
+ */
+
+import type { SwarmMember } from './types.ts'
+
+/** The coordinator's board name; the harness names every subagent-tree root `lead`. */
+export const COORDINATOR_NAME = 'lead'
+
+/** How a member may be addressed in addition to `lead`. */
+const COORDINATOR_ALIASES = new Set(['lead', 'coordinator'])
+
+/** Structured audiences a mention may reach in one token. */
+const GROUP_ALIASES = new Set(['all', 'everyone', 'workers', 'verifiers', 'monitors'])
+
+/** Names a member may not take because the board gives them another meaning. */
+const RESERVED_NAMES = new Set([
+  ...COORDINATOR_ALIASES,
+  'user',
+  'human',
+  ...GROUP_ALIASES,
+])
+
+/** Member names: lowercase, start with a letter, then letters, digits, `-` or `_`. */
+const MEMBER_NAME = /^[a-z][a-z0-9_-]{0,23}$/
+
+/** `@name` after a boundary that is not a word character, `@`, or a dot. */
+const MENTION = /(?<![\w@.])@([A-Za-z0-9][A-Za-z0-9._-]*)/g
+
+/**
+ * List the names mentioned in a post, lowercased and in first-mention order.
+ * @param text - the post body.
+ * @returns the mentioned tokens, deduplicated.
+ */
+export function extractMentions(text: string): string[] {
+  const names: string[] = []
+  for (const match of text.matchAll(MENTION)) {
+    const name = (match[1] ?? '').toLowerCase()
+    if (name !== '' && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
+/**
+ * Check one candidate member name against the board's naming rule.
+ * @param name - the candidate, as the model supplied it.
+ * @returns the problem, or `undefined` when the name is usable.
+ */
+export function memberNameProblem(name: string): string | undefined {
+  if (name.length === 0) return 'the name is empty'
+  if (!MEMBER_NAME.test(name)) {
+    return `"${name}" must be lowercase, start with a letter, and use only letters, digits, "-" or "_" (at most 24 characters)`
+  }
+  if (RESERVED_NAMES.has(name)) return `"${name}" is reserved by the board`
+  return undefined
+}
+
+/** The recipients one post resolves to, plus what could not be reached. */
+export interface RecipientResolution {
+  /** Member names and `lead`, deduplicated, in mention order. */
+  readonly to: readonly string[]
+  /** Mentioned names that are no member of this swarm. */
+  readonly unknown: readonly string[]
+  /** Mentioned members that were removed; they cannot be woken again. */
+  readonly killed: readonly string[]
+}
+
+/** Everything recipient resolution reads. */
+export interface RecipientInput {
+  readonly members: readonly SwarmMember[]
+  /** The post body, whose `@name` mentions count as recipients. */
+  readonly text: string
+  /** Names supplied explicitly alongside the body. */
+  readonly explicit?: readonly string[]
+}
+
+/**
+ * Resolve mentions and explicit recipients into the addresses one post reaches.
+ * @param input - membership, post body, and any explicit recipients.
+ * @returns the resolved recipients and the mentions that reached nobody.
+ */
+export function resolveRecipients(input: RecipientInput): RecipientResolution {
+  const to: string[] = []
+  const unknown: string[] = []
+  const killed: string[] = []
+  const add = (name: string): void => {
+    if (!to.includes(name)) to.push(name)
+  }
+  const addMember = (member: SwarmMember): void => {
+    if (member.state === 'killed') {
+      if (!killed.includes(member.name)) killed.push(member.name)
+      return
+    }
+    add(member.name)
+  }
+
+  const candidates = [
+    ...extractMentions(input.text),
+    ...(input.explicit ?? []).map(entry => entry.trim().replace(/^@/, '').toLowerCase()),
+  ]
+
+  for (const name of candidates) {
+    if (name === '') continue
+    if (COORDINATOR_ALIASES.has(name)) {
+      add(COORDINATOR_NAME)
+      continue
+    }
+    if (name === 'all' || name === 'everyone') {
+      add(COORDINATOR_NAME)
+      for (const member of input.members) addMember(member)
+      continue
+    }
+    const group = name === 'workers'
+      ? 'worker'
+      : name === 'verifiers' ? 'verifier' : name === 'monitors' ? 'monitor' : undefined
+    if (group !== undefined) {
+      for (const member of input.members) {
+        if (member.role === group) addMember(member)
+      }
+      continue
+    }
+    const member = input.members.find(candidate => candidate.name === name)
+    if (member === undefined) {
+      if (!unknown.includes(name)) unknown.push(name)
+      continue
+    }
+    addMember(member)
+  }
+
+  return { to, unknown, killed }
+}

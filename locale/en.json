@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Swarm",
+    "description": "Adds a /swarm command: a coordinator splits the task across named agent members that coordinate on one shared mention board."
+  }
+}

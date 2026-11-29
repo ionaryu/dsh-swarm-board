@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import { extractMentions, memberNameProblem, resolveRecipients } from '../src/mentions.ts'
+import type { SwarmMember } from '../src/types.ts'
+
+function member(name: string, role: SwarmMember['role'], state: SwarmMember['state'] = 'waiting'): SwarmMember {
+  return { name, role, sessionId: `session-${name}`, brief: 'brief', createdAt: 0, state }
+}
+
+describe('extractMentions', () => {
+  it('reads names after a boundary, lowercased and deduplicated', () => {
+    expect(extractMentions('@Parser please check @api-tests, then @parser again'))
+      .toEqual(['parser', 'api-tests'])
+  })
+
+  it('ignores an at-sign inside a word or before a dot', () => {
+    expect(extractMentions('mail me at user@example.com and @ok')).toEqual(['ok'])
+  })
+
+  it('returns nothing for text without mentions', () => {
+    expect(extractMentions('no names here')).toEqual([])
+  })
+})
+
+describe('memberNameProblem', () => {
+  it('accepts lowercase identifiers', () => {
+    expect(memberNameProblem('api-tests')).toBeUndefined()
+    expect(memberNameProblem('parser_2')).toBeUndefined()
+  })
+
+  it('rejects reserved, uppercase, and malformed names', () => {
+    expect(memberNameProblem('lead')).toMatch(/reserved/)
+    expect(memberNameProblem('all')).toMatch(/reserved/)
+    expect(memberNameProblem('Parser')).toMatch(/lowercase/)
+    expect(memberNameProblem('9parser')).toMatch(/lowercase|cannot|must/)
+    expect(memberNameProblem('')).toMatch(/empty/)
+    expect(memberNameProblem('a'.repeat(25))).toMatch(/24/)
+  })
+})
+
+describe('resolveRecipients', () => {
+  const members = [
+    member('parser', 'worker'),
+    member('api-tests', 'verifier'),
+    member('monitor', 'monitor'),
+    member('gone', 'worker', 'killed'),
+  ]
+
+  it('resolves explicit and mentioned names once, keeping mention order', () => {
+    const result = resolveRecipients({ members, text: '@api-tests look', explicit: ['parser', '@api-tests'] })
+    expect(result.to).toEqual(['api-tests', 'parser'])
+    expect(result.unknown).toEqual([])
+  })
+
+  it('expands groups and the coordinator alias', () => {
+    expect(resolveRecipients({ members, text: '@verifiers and @lead' }).to).toEqual(['api-tests', 'lead'])
+    expect(resolveRecipients({ members, text: '@all' }).to).toEqual(['lead', 'parser', 'api-tests', 'monitor'])
+    expect(resolveRecipients({ members, text: '@workers' }).to).toEqual(['parser'])
+  })
+
+  it('reports unknown mentions and removed members instead of delivering them', () => {
+    const result = resolveRecipients({ members, text: '@ghost @gone' })
+    expect(result.to).toEqual([])
+    expect(result.unknown).toEqual(['ghost'])
+    expect(result.killed).toEqual(['gone'])
+  })
+})

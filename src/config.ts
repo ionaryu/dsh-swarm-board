@@ -1,0 +1,155 @@
+/**
+ * Deployment configuration for the swarm plugin.
+ *
+ * Every value a deployment can reasonably vary is a validated field: the
+ * plugin mounts with defaults, and a wrong value fails the load instead of
+ * failing the first delegation.
+ * @module dsh-swarm/config
+ */
+
+/** Fully resolved configuration after defaults and validation. */
+export interface ResolvedConfig {
+  /** Subagent provider name that runs each member (`spawn`, `fork`, or an external one). */
+  readonly provider: string
+  /** Live member ceiling for one swarm, including verifiers and monitors. */
+  readonly maxMembers: number
+  /** Retained board posts per swarm; oldest dropped first. */
+  readonly boardLimit: number
+  /** Longest member brief accepted. */
+  readonly maxBriefChars: number
+  /** Longest swarm task accepted. */
+  readonly maxTaskChars: number
+  /** Longest single board post accepted. */
+  readonly maxPostChars: number
+  /** Agent preset every member starts from, when the provider supports presets. */
+  readonly agentPreset?: string
+  /** Model every member starts on, when the provider supports route selection. */
+  readonly childModel?: string
+  /** Reasoning effort for members, when the provider supports it. */
+  readonly childReasoningEffort?: string
+  /** Output-token ceiling for members, when the provider supports it. */
+  readonly childMaxTokens?: number
+}
+
+/** The accepted configuration keys, reported when an unknown one is supplied. */
+const KEYS = [
+  'provider',
+  'maxMembers',
+  'boardLimit',
+  'maxBriefChars',
+  'maxTaskChars',
+  'maxPostChars',
+  'agentPreset',
+  'childModel',
+  'childReasoningEffort',
+  'childMaxTokens',
+] as const
+
+/**
+ * Validate a composition's raw `config` object and apply the documented defaults.
+ * @param raw - the row's configuration, as the Loader parsed it.
+ * @returns the resolved configuration.
+ * @throws when a value has the wrong type, is out of range, or names an unknown key.
+ */
+export function resolveConfig(raw: unknown): ResolvedConfig {
+  const input = readMapping(raw)
+  const agentPreset = optionalText(input.agentPreset, 'agentPreset')
+  const childModel = optionalText(input.childModel, 'childModel')
+  const childReasoningEffort = optionalText(input.childReasoningEffort, 'childReasoningEffort')
+  const childMaxTokens = optionalInteger(input.childMaxTokens, 'childMaxTokens')
+  return {
+    provider: text(input.provider, 'provider') ?? 'spawn',
+    maxMembers: integer(input.maxMembers, 'maxMembers', 8, 1, 32),
+    boardLimit: integer(input.boardLimit, 'boardLimit', 200, 20, 2000),
+    maxBriefChars: integer(input.maxBriefChars, 'maxBriefChars', 8000, 200, 20000),
+    maxTaskChars: integer(input.maxTaskChars, 'maxTaskChars', 8000, 200, 20000),
+    maxPostChars: integer(input.maxPostChars, 'maxPostChars', 4000, 200, 8000),
+    ...(agentPreset === undefined ? {} : { agentPreset }),
+    ...(childModel === undefined ? {} : { childModel }),
+    ...(childReasoningEffort === undefined ? {} : { childReasoningEffort }),
+    ...(childMaxTokens === undefined ? {} : { childMaxTokens }),
+  }
+}
+
+/**
+ * Validate the raw configuration object and reject unknown keys.
+ * @param raw - the row's configuration.
+ * @returns the same object, as a mapping.
+ */
+function readMapping(raw: unknown): Record<string, unknown> {
+  if (raw === undefined || raw === null) return {}
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw invalid('config must be a mapping of the documented keys')
+  }
+  const input = raw as Record<string, unknown>
+  for (const key of Object.keys(input)) {
+    if (!(KEYS as readonly string[]).includes(key)) {
+      throw invalid(`unknown key "${key}"; accepted keys are ${KEYS.join(', ')}`)
+    }
+  }
+  return input
+}
+
+/**
+ * Build the error a rejected configuration reports.
+ * @param message - what is wrong.
+ * @returns the error to throw.
+ */
+function invalid(message: string): Error {
+  return new Error(`dsh-swarm: ${message}`)
+}
+
+/**
+ * Read one optional non-empty string.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @returns the trimmed string, or undefined when the key is omitted.
+ */
+function optionalText(value: unknown, key: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw invalid(`${key} must be a non-empty string`)
+  }
+  return value.trim()
+}
+
+/**
+ * Read one required-or-defaulted string.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @returns the configured string, or undefined when the key is omitted.
+ */
+function text(value: unknown, key: string): string | undefined {
+  return optionalText(value, key)
+}
+
+/**
+ * Read one optional positive integer.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @returns the integer, or undefined when the key is omitted.
+ */
+function optionalInteger(value: unknown, key: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw invalid(`${key} must be a positive integer`)
+  }
+  return value
+}
+
+/**
+ * Read one bounded integer with a default.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @param fallback - the value used when the key is omitted.
+ * @param min - smallest accepted value.
+ * @param max - largest accepted value.
+ * @returns the configured or default integer.
+ */
+function integer(value: unknown, key: string, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw invalid(`${key} must be an integer from ${min} to ${max}`)
+  }
+  return value
+}
