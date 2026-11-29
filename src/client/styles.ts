@@ -45,10 +45,15 @@ const CSS = `
 .sb-chip[data-status='active'] { color: var(--dsw-alias-state-success-primary); }
 .sb-chip[data-status='closed'] { color: var(--dsw-alias-label-tertiary); }
 .sb-chip[data-status='recovered'] { color: var(--dsw-alias-state-warn-primary); }
-.sb-recoveredNote {
-  margin: 0;
+.sb-recovered {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding-left: 8px;
   border-left: 2px solid var(--dsw-alias-state-warn-primary);
+}
+.sb-recoveredLine {
+  margin: 0;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
   word-break: break-word;

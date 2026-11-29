@@ -42,6 +42,37 @@ export function briefOf(member: SnapshotSwarm['members'][number], t: SwarmTransl
 }
 
 /**
+ * What a recovered swarm still has, and what it genuinely lost.
+ *
+ * Every line is derived from the payload flags — `recovered`, each member's
+ * `briefFromSession`/`briefRecovered`, and `boardFromSession` — so the note
+ * cannot claim something the panel itself is showing.
+ * @param swarm - the swarm view.
+ * @param t - translate function.
+ * @returns the note lines, empty when the swarm was not recovered.
+ */
+export function recoveredNotes(swarm: SnapshotSwarm, t: SwarmTranslate): string[] {
+  if (!swarm.recovered) return []
+  const recoveredGoals = swarm.members.filter(member => member.briefFromSession).length
+  const missingGoals = swarm.members.filter(member => member.briefRecovered).length
+  const notes = [t('recoveredBase')]
+  if (recoveredGoals > 0) {
+    notes.push(recoveredGoals === 1
+      ? t('recoveredGoalsOne')
+      : t('recoveredGoals', { count: recoveredGoals }))
+  }
+  if (swarm.boardFromSession) notes.push(t('recoveredBoard'))
+  if (missingGoals > 0) {
+    notes.push(missingGoals === 1
+      ? t('recoveredGoalsMissingOne')
+      : t('recoveredGoalsMissing', { count: missingGoals }))
+  }
+  // An empty board after a reload is unknown history, not an empty board.
+  if (!swarm.boardFromSession && swarm.posts.length === 0) notes.push(t('recoveredBoardMissing'))
+  return notes
+}
+
+/**
  * The member's primary line: what it is doing right now.
  *
  * The host sends the bare facts — a tool name, the head of the last assistant

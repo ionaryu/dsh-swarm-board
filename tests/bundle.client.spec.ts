@@ -353,4 +353,78 @@ describe('the built browser half', () => {
     // Newest first.
     expect(textOf(feed?.children[0])).toContain('and the docs')
   })
+
+  /** Render the panel with one body and return its element tree. */
+  function render(body: SnapshotBody): unknown {
+    const locale = fakeLocale()
+    const entries: Array<{ options: SlotOptionsLike; component: unknown }> = []
+    const ctx = {
+      slots: {
+        inject: (_slot: string, factory: () => () => void) => factory(),
+        register: (options: SlotOptionsLike, component: unknown) => {
+          entries.push({ options, component })
+          return () => {}
+        },
+      },
+      effect: (run: () => void | (() => void)) => { run(); return () => {} },
+      get: (service: string) => (service === 'locale' ? locale : undefined),
+    }
+    ;(exportsOfBundle.apply as (ctx: unknown) => void)(ctx)
+    const injected = entries[1]?.options.inject?.() ?? {}
+    seed = { kind: 'ok', value: body }
+    return (entries[1]!.component as (props: unknown) => unknown)({
+      ...injected,
+      t: locale.bind('unknown-namespace'),
+      useSessions: (selector: (state: unknown) => unknown) => selector(SESSIONS),
+    })
+  }
+
+  /** The recovered fixture with every recovered detail present. */
+  function recoveredEverything(): SnapshotBody {
+    return {
+      ...BODY,
+      swarm: {
+        ...BODY.swarm!,
+        members: BODY.swarm!.members.map(member => ({
+          ...member,
+          brief: 'Own packages/parser',
+          briefRecovered: false,
+          briefFromSession: true,
+        })),
+      },
+    }
+  }
+
+  it('says nothing was lost when the goals and the board both came back', () => {
+    const tree = render(recoveredEverything())
+    const note = byClass(tree, 'sb-recovered')
+    // The note block is there and reads as recovered facts, not as a loss.
+    expect(note?.type).toBe('div')
+    const noteText = textOf(note)
+    expect(noteText).toContain('Rebuilt from the subagent catalog after a reload.')
+    expect(noteText).toContain('recovered from its session')
+    expect(noteText).toContain('The board was rebuilt from the session log.')
+    expect(noteText).not.toContain('gone')
+    expect(noteText).not.toContain('could not be recovered')
+    expect(textOf(tree)).not.toContain('briefs and the board history')
+  })
+
+  it('still says what is missing when neither the goals nor the board came back', () => {
+    const empty: SnapshotBody = {
+      ...BODY,
+      swarm: {
+        ...BODY.swarm!,
+        boardFromSession: false,
+        posts: [],
+        members: BODY.swarm!.members.map(member => ({ ...member, briefFromSession: false, briefRecovered: true })),
+      },
+    }
+    const note = byClass(render(empty), 'sb-recovered')
+    const noteText = textOf(note)
+    expect(noteText).toContain('Rebuilt from the subagent catalog after a reload.')
+    expect(noteText).toContain('One member goal could not be recovered.')
+    expect(noteText).toContain('No board posts could be recovered from the session log.')
+    expect(noteText).not.toContain('were recovered')
+    expect(noteText).not.toContain('was rebuilt from the session log')
+  })
 })

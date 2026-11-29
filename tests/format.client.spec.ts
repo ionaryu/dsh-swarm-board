@@ -15,6 +15,7 @@ import {
   memberRoleKey,
   memberStateKey,
   postHead,
+  recoveredNotes,
   relativeTime,
   runningLine,
   shortSession,
@@ -135,6 +136,72 @@ describe('live activity line', () => {
     expect(currentLine(null, NOW, EN)).toBeUndefined()
     expect(currentLine({ kind: 'tool', label: '', snippet: '', at: NOW }, NOW, EN)).toBeUndefined()
     expect(currentLine({ kind: 'message', label: '', snippet: '', at: NOW }, NOW, EN)).toBeUndefined()
+  })
+})
+
+describe('recovered notes', () => {
+  /** One member of a recovered swarm, with whatever recovery state a test needs. */
+  function member(overrides: Partial<SnapshotSwarm['members'][number]> = {}): SnapshotSwarm['members'][number] {
+    return {
+      name: 'parser',
+      role: 'worker',
+      state: 'waiting',
+      activity: 'inactive',
+      sessionId: 'child-1',
+      brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
+      briefTruncated: false,
+      briefRecovered: true,
+      briefFromSession: false,
+      current: null,
+      createdAt: 1,
+      ...overrides,
+    }
+  }
+
+  it('states only what the payload still holds', () => {
+    const swarm = swarmView({
+      recovered: true,
+      boardFromSession: true,
+      posts: [post()],
+      members: [
+        member({ name: 'parser', brief: 'Own the parser', briefFromSession: true, briefRecovered: false }),
+        member({ name: 'docs', brief: 'Own the docs', briefFromSession: true, briefRecovered: false }),
+      ],
+    })
+    expect(recoveredNotes(swarm, EN)).toEqual([
+      'Rebuilt from the subagent catalog after a reload.',
+      '2 member goals were recovered from their sessions.',
+      'The board was rebuilt from the session log.',
+    ])
+    expect(recoveredNotes(swarm, EN).join(' ')).not.toContain('gone')
+    expect(recoveredNotes(swarm, EN).join(' ')).not.toContain('could not be recovered')
+    expect(recoveredNotes(swarm, KO)[1]).toBe('멤버 목표 2개를 세션에서 복구했습니다.')
+  })
+
+  it('says what is missing when neither the goals nor the board came back', () => {
+    const swarm = swarmView({
+      recovered: true,
+      boardFromSession: false,
+      posts: [],
+      members: [member()],
+    })
+    expect(recoveredNotes(swarm, EN)).toEqual([
+      'Rebuilt from the subagent catalog after a reload.',
+      'One member goal could not be recovered.',
+      'No board posts could be recovered from the session log.',
+    ])
+  })
+
+  it('keeps the base line only when the panel has nothing to report, and nothing at all for a live swarm', () => {
+    // Recovered, then it posted and briefed a member again: nothing is lost.
+    const bare = swarmView({
+      recovered: true,
+      boardFromSession: false,
+      posts: [post()],
+      members: [member({ brief: 'Own the parser', briefRecovered: false })],
+    })
+    expect(recoveredNotes(bare, EN)).toEqual(['Rebuilt from the subagent catalog after a reload.'])
+    expect(recoveredNotes(swarmView(), EN)).toEqual([])
   })
 })
 

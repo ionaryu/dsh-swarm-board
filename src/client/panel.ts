@@ -30,6 +30,7 @@ import {
   memberRoleKey,
   memberStateKey,
   postHead,
+  recoveredNotes,
   relativeTime,
   runningLine,
   shortSession,
@@ -169,9 +170,16 @@ function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate)
         h('h1', { className: 'sb-title', title }, title),
         h('span', { className: 'sb-chip', 'data-status': chip }, t(chipLabelKey(chip))),
       ),
-      // The recovered state is the chip plus this one line; the host's own
-      // parentheticals never reach the reader.
-      swarm.recovered ? h('p', { className: 'sb-recoveredNote' }, t('recoveredNote')) : null,
+      // The recovered state is the chip plus these data-driven lines: each one
+      // states what the payload actually holds, so the note cannot claim a loss
+      // the panel contradicts.
+      swarm.recovered
+        ? h('div', { className: 'sb-recovered' },
+          ...recoveredNotes(swarm, t).map((line, index) => h('p', {
+            className: 'sb-recoveredLine',
+            key: `recovered-${String(index)}`,
+          }, line)))
+        : null,
       h('p', { className: 'sb-task', title: task }, task),
       h('p', { className: 'sb-counts' }, countsLine(swarm, t)),
     ),
