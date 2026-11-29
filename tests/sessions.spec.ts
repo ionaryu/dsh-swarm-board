@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveConfig } from '../src/config.ts'
 import {
-  BOARD_SCAN_EVENTS,
+  BOARD_CALL_MARGIN,
+  BOARD_POSTS_MAX,
   GOAL_CHARS,
   ROOT_HOP_LIMIT,
   SNIPPET_CHARS,
@@ -46,15 +47,21 @@ interface ReadRequest {
 /**
  * The host service, faked at the event-log level.
  * @param sessions - one entry per session id.
+ * @param options - `withScan: false` models a host without the event scanner.
  * @returns the service and the calls it recorded.
  */
-function fakeQuery(sessions: Readonly<Record<string, FakeSession>>): {
+function fakeQuery(
+  sessions: Readonly<Record<string, FakeSession>>,
+  options: { readonly withScan?: boolean } = {},
+): {
   readonly query: SessionQueryLike
   readonly lists: string[]
   readonly reads: ReadRequest[]
+  readonly scans: string[]
 } {
   const lists: string[] = []
   const reads: ReadRequest[] = []
+  const scans: string[] = []
   const query: SessionQueryLike = {
     async listEvents(sessionId) {
       lists.push(sessionId)
@@ -90,7 +97,61 @@ function fakeQuery(sessions: Readonly<Record<string, FakeSession>>): {
       return { session: { parentSession: session.parent } }
     },
   }
-  return { query, lists, reads }
+  if (options.withScan !== false) {
+    // The real scanner: one pass over the log, semantic text per event, ANDed
+    // filters, literal case-insensitive matches, ascending seq order.
+    query.filterEvents = async (sessionId, filters) => {
+      scans.push(sessionId)
+      const session = sessions[sessionId]
+      if (session === undefined) throw new Error(`no session ${sessionId}`)
+      const types = filters.flatMap(filter => (filter.kind === 'type' ? filter.values : []))
+      const texts = filters.flatMap(filter => (filter.kind === 'text' ? [filter.text] : []))
+      return session.events
+        .map(event => ({ seq: event.seq, type: event.type, time: event.time, text: documentText(event) }))
+        .filter(document => types.length === 0 || types.includes(document.type))
+        .filter(document => texts.every(text => containsText(document.text, text)))
+    }
+  }
+  return { query, lists, reads, scans }
+}
+
+/** Semantic text the host indexes for one event. */
+function documentText(event: FakeEvent): string {
+  const data = (event.data ?? {}) as Record<string, unknown>
+  switch (event.type) {
+    case 'tool/call':
+      return [data.name, data.arguments]
+        .filter((part): part is string => typeof part === 'string' && part !== '')
+        .map(part => part.trim())
+        .join('\n')
+    case 'tool/result': {
+      const message = (data.message ?? {}) as { content?: Array<{ type: string; text?: string }> }
+      return contentText(message.content)
+    }
+    case 'assistant/message':
+    case 'user/message': {
+      const message = (data.message ?? data) as { content?: Array<{ type: string; text?: string }> }
+      return contentText(message.content)
+    }
+    default:
+      return ''
+  }
+}
+
+/** Text blocks of one message content array. */
+function contentText(content: Array<{ type: string; text?: string }> | undefined): string {
+  if (content === undefined) return ''
+  return content
+    .filter(block => block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text?.trim() ?? '')
+    .filter(text => text !== '')
+    .join('\n')
+}
+
+/** One literal, case-insensitive, whitespace-flexible text match. */
+function containsText(haystack: string, needle: string): boolean {
+  const normalize = (value: string): string => value.toLowerCase().replace(/\s+/g, ' ')
+  return normalize(haystack).includes(normalize(needle))
 }
 
 /** A runtime whose context answers `get('sessionQuery')` with the fake. */
@@ -142,6 +203,28 @@ function assistant(seq: number, text: string): FakeEvent {
     time: NOW + seq,
     data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text }] }, stream: [] },
   }
+}
+
+/**
+ * A log of `total` events with post calls wherever the test puts them.
+ * @param posts - one board call per entry; each gets its own result right after.
+ * @param total - length of the log.
+ * @returns the event list, in ascending sequence order.
+ */
+function longLog(
+  posts: ReadonlyArray<{ readonly seq: number; readonly text: string }>,
+  total = 2_000,
+): FakeEvent[] {
+  const events: FakeEvent[] = []
+  for (let seq = 0; seq < total; seq += 1) {
+    events.push({ seq, type: 'step/start', time: NOW + seq, data: { turn: 1, step: 1 } })
+  }
+  for (const post of posts) {
+    // Each call is followed by its result, spaced so no two entries overlap.
+    events[post.seq] = call(post.seq, 'swarm_post', { text: post.text, to: ['parser'] })
+    events[post.seq + 1] = result(post.seq + 1, post.seq, 'Posted #1. Delivered to @parser.')
+  }
+  return events
 }
 
 afterEach(() => {
@@ -300,36 +383,65 @@ describe('board rebuild', () => {
     expect(posts?.map(post => [post.seq, post.text])).toEqual([[1, 'post 4'], [2, 'post 5']])
   })
 
-  it('scans only the capped tail of the log', async () => {
-    const events: FakeEvent[] = [call(0, 'swarm_post', { text: 'too old' })]
-    for (let seq = 1; seq < 30; seq += 1) {
-      events.push({ seq, type: 'step/start', time: NOW + seq, data: { turn: 1, step: 1 } })
-    }
-    events.push(call(40, 'swarm_post', { text: 'fresh' }))
-    const { query } = fakeQuery({ coordinator: { events } })
-    const facts = createSessionFacts(runtimeWith(query))
-    expect((await facts.board('coordinator', 50))?.map(post => post.text)).toEqual(['too old', 'fresh'])
-
-    // A post older than the scan window is not recovered.
-    const deep: FakeEvent[] = [call(0, 'swarm_post', { text: 'ancient' })]
-    for (let seq = 1; seq <= BOARD_SCAN_EVENTS + 20; seq += 1) {
-      deep.push({ seq, type: 'step/start', time: NOW + seq, data: { turn: 1, step: 1 } })
-    }
-    const second = fakeQuery({ coordinator: { events: deep } })
-    expect(await createSessionFacts(runtimeWith(second.query)).board('coordinator', 50)).toBeUndefined()
+  it('finds posts at the start of a two-thousand-event log', async () => {
+    // The defect: a conversation this long holds its board calls far outside
+    // any fixed tail window, so a windowed scan rebuilds zero posts.
+    const events = longLog([
+      { seq: 10, text: 'first' },
+      { seq: 13, text: 'second' },
+      { seq: 16, text: 'third' },
+    ])
+    expect(events).toHaveLength(2_000)
+    const { query, reads, scans } = fakeQuery({ coordinator: { events } })
+    const posts = await createSessionFacts(runtimeWith(query)).board('coordinator', 50)
+    expect(posts?.map(post => [post.seq, post.text])).toEqual([
+      [1, 'first'],
+      [2, 'second'],
+      [3, 'third'],
+    ])
+    // One scan, then one read per hit: distance in the log costs nothing.
+    expect(scans).toEqual(['coordinator'])
+    expect(reads).toHaveLength(3)
+    expect(reads.every(read => read.before === 0 && read.after <= 5)).toBe(true)
   })
 
-  it('never asks the host for a window larger than it allows', async () => {
-    const events: FakeEvent[] = [call(0, 'swarm_post', { text: 'first' })]
-    for (let seq = 1; seq <= 120; seq += 1) {
-      events.push({ seq, type: 'step/start', time: NOW + seq, data: { turn: 1, step: 1 } })
-    }
-    events.push(call(121, 'swarm_post', { text: 'last' }))
+  it('stops reading once the board limit is reached', async () => {
+    const events = longLog(Array.from({ length: 12 }, (_, index) => ({
+      seq: 10 + index * 3,
+      text: `post ${String(index)}`,
+    })))
     const { query, reads } = fakeQuery({ coordinator: { events } })
-    const facts = createSessionFacts(runtimeWith(query))
-    await facts.board('coordinator', 50)
-    expect(reads.length).toBeGreaterThan(1)
-    for (const read of reads) expect(read.before).toBeLessThanOrEqual(49)
+    const posts = await createSessionFacts(runtimeWith(query)).board('coordinator', 5)
+    // The newest five, renumbered from 1.
+    expect(posts?.map(post => post.text)).toEqual(['post 7', 'post 8', 'post 9', 'post 10', 'post 11'])
+    // One batch of candidate reads, not one read per candidate.
+    expect(reads.length).toBeLessThanOrEqual(5 + BOARD_CALL_MARGIN)
+  })
+
+  it('falls back to the event headers when the host has no scanner', async () => {
+    const events = longLog([
+      { seq: 10, text: 'first' },
+      { seq: 13, text: 'second' },
+    ])
+    const { query, reads, scans } = fakeQuery({ coordinator: { events } }, { withScan: false })
+    const posts = await createSessionFacts(runtimeWith(query)).board('coordinator', 50)
+    expect(posts?.map(post => post.text)).toEqual(['first', 'second'])
+    expect(scans).toEqual([])
+    expect(reads.length).toBeLessThanOrEqual(BOARD_POSTS_MAX)
+  })
+
+  it('bounds its reads at the board maximum', async () => {
+    const events = longLog(Array.from({ length: 500 }, (_, index) => ({
+      seq: 5 + index * 3,
+      text: `post ${String(index)}`,
+    })), 2_000)
+    const { query, reads } = fakeQuery({ coordinator: { events } })
+    const posts = await createSessionFacts(runtimeWith(query)).board('coordinator', 5_000)
+    // `boardLimit` is capped by the rebuild, and so is the number of reads.
+    expect(posts).toHaveLength(BOARD_POSTS_MAX)
+    expect(reads.length).toBeLessThanOrEqual(BOARD_POSTS_MAX)
+    // The newest posts survive the cap.
+    expect(posts?.at(-1)?.text).toBe('post 499')
   })
 
   it('answers undefined for a conversation with no post calls', async () => {

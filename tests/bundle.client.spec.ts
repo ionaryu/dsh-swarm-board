@@ -301,6 +301,8 @@ describe('the built browser half', () => {
     expect(text).toContain('session child-1-')
     expect(text).toContain('Board')
     expect(text).toContain('Rebuilt from the session log')
+    // The rebuilt board is a view; the tools still read the record.
+    expect(text).toContain('still read the live record, not this rebuilt board')
     expect(text).toContain('start the parser work')
     expect(text).toContain('not delivered: @docs')
     expect(text).toContain('NOT_CONTINUABLE')

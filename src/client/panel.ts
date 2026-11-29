@@ -261,6 +261,9 @@ function boardState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate)
   const nodes: unknown[] = [h('h2', { className: 'sb-subhead', key: 'subhead' }, t('board'))]
   if (swarm.boardFromSession) {
     nodes.push(h('p', { className: 'sb-note', key: 'rebuilt' }, t('boardRebuilt')))
+    // The rebuilt board is a view of the log: the record the tools read is
+    // still empty, and saying so is cheaper than pretending the two agree.
+    nodes.push(h('p', { className: 'sb-note', key: 'rebuiltRecord' }, t('boardToolsRecord')))
   }
   if (swarm.board.dropped > 0) {
     nodes.push(h('p', { className: 'sb-note', key: 'held' }, t('boardHeld', {

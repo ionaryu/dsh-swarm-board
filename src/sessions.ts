@@ -19,8 +19,14 @@ import type { SnapshotCurrent } from './snapshot-types.ts'
 
 /** Events one member's "current" read inspects at the tail of its log. */
 export const TAIL_EVENTS = 40
-/** Events the board rebuild inspects at the tail of the coordinator's log. */
-export const BOARD_SCAN_EVENTS = 400
+/** Most posts one rebuild produces, and the absolute read cap that bounds it. */
+export const BOARD_POSTS_MAX = 400
+/** Extra candidate calls read beyond the board limit, for unparseable or foreign calls. */
+export const BOARD_CALL_MARGIN = 8
+/** Candidate calls read in parallel while the rebuild pairs results. */
+export const BOARD_READ_CONCURRENCY = 8
+/** Events one candidate call's read returns after it, enough to include its result. */
+export const BOARD_CONTEXT_AFTER = 4
 /** Longest assistant text kept in a `current` snippet. */
 export const SNIPPET_CHARS = 160
 /** Longest goal text taken from a member's first user message. */
@@ -31,8 +37,6 @@ export const SESSION_FACT_TTL_MS = 5_000
 export const SESSION_FACT_CACHE_LIMIT = 32
 /** Most parent hops walked when resolving a session to its tree root. */
 export const ROOT_HOP_LIMIT = 8
-/** Window size one `readEvent` call may request; the host default limit is 50. */
-const READ_WINDOW = 50
 /** The one tool whose calls rebuild a board. */
 const POST_TOOL = 'swarm_post'
 
@@ -48,6 +52,16 @@ interface LogEvent extends LogRecord {
   readonly data: unknown
 }
 
+/** One scanned event document: its header plus the semantic text a scan matched. */
+interface SearchDocument extends LogRecord {
+  readonly text: string
+}
+
+/** One predicate of the host's event scan. */
+type EventFilter =
+  | { readonly kind: 'type'; readonly values: readonly string[] }
+  | { readonly kind: 'text'; readonly text: string }
+
 /** One event plus the window the host returned with it. */
 interface EventWindow {
   readonly target: LogEvent
@@ -59,6 +73,13 @@ interface EventWindow {
 /** The slice of the host `sessionQuery` service this plugin reads. */
 export interface SessionQueryLike {
   listEvents(sessionId: string): Promise<readonly LogRecord[]>
+  /**
+   * Scan the whole log for matching events without reading them one by one.
+   *
+   * Present on current hosts; without it the rebuild falls back to the event
+   * headers from `listEvents` plus one read per candidate.
+   */
+  filterEvents?(sessionId: string, filters: readonly EventFilter[]): Promise<readonly SearchDocument[]>
   readEvent(request: {
     readonly sessionId: string
     readonly seq: number
@@ -212,66 +233,132 @@ async function readGoal(query: SessionQueryLike, sessionId: string): Promise<str
   return text === '' ? undefined : clip(text, GOAL_CHARS)
 }
 
-/** Rebuild the board from the coordinator's `swarm_post` calls. */
+/**
+ * Rebuild the board from the coordinator's `swarm_post` calls.
+ *
+ * A conversation can hold thousands of events with its board calls near the
+ * start, so distance in the log must not matter:
+ *
+ * 1. One semantic scan of the session finds every `tool/call` whose text names
+ *    `swarm_post`, wherever it sits. The scan reads the log once inside the
+ *    service and returns documents, not events.
+ * 2. Only those calls are read, newest first, a few at a time, each with a
+ *    small trailing window so its `tool/result` arrives with it.
+ *
+ * A host without the scanner falls back to the event headers from one
+ * `listEvents` call and one read per candidate, stopping as soon as the board
+ * limit is reached. Either way the work is bounded: at most one scan plus
+ * {@link BOARD_POSTS_MAX} reads, and the answer is cached by the caller.
+ */
 async function readBoard(
   query: SessionQueryLike,
   coordinatorId: string,
   limit: number,
 ): Promise<readonly BoardPost[] | undefined> {
-  const records = await query.listEvents(coordinatorId)
-  if (records.length === 0) return undefined
-  const events = await readTail(query, coordinatorId, records, BOARD_SCAN_EVENTS)
-
+  const wanted = Math.min(limit, BOARD_POSTS_MAX)
+  const candidates = await findPostCandidates(query, coordinatorId, wanted)
+  if (candidates.length === 0) return undefined
   const outcomes = new Map<string, ToolOutcome>()
-  for (const event of events) {
-    const outcome = toolResultOf(event)
-    if (outcome !== undefined) outcomes.set(outcome.callId, outcome)
+  const found: Array<{ readonly event: LogEvent; readonly text: string; readonly to: readonly string[]; readonly callId: string }> = []
+  for (let start = 0; start < candidates.length; start += BOARD_READ_CONCURRENCY) {
+    const batch = candidates.slice(start, start + BOARD_READ_CONCURRENCY)
+    const windows = await Promise.all(batch.map(seq => readWindow(query, coordinatorId, seq)))
+    for (const window of windows) {
+      if (window === undefined) continue
+      for (const event of window.events) {
+        const outcome = toolResultOf(event)
+        if (outcome !== undefined) outcomes.set(outcome.callId, outcome)
+      }
+      const call = toolCallOf(window.target)
+      if (call === undefined || call.name !== POST_TOOL) continue
+      const parsed = parsePostArguments(call.arguments)
+      if (parsed === undefined) continue
+      found.push({ event: window.target, text: parsed.text, to: parsed.to, callId: call.callId })
+      if (found.length >= wanted) break
+    }
+    if (found.length >= wanted) break
   }
-  const posts: BoardPost[] = []
-  for (const event of events) {
-    const call = toolCallOf(event)
-    if (call === undefined || call.name !== POST_TOOL) continue
-    const parsed = parsePostArguments(call.arguments)
-    if (parsed === undefined) continue
-    const outcome = outcomes.get(call.callId)
-    const recipients = recipientsOf(parsed.to, outcome)
-    posts.push({
-      seq: 0,
-      from: COORDINATOR_NAME,
-      to: recipients.names,
-      text: parsed.text,
-      time: event.time,
-      delivery: recipients.delivery,
+  if (found.length === 0) return undefined
+  const posts = found
+    .sort((left, right) => left.event.seq - right.event.seq)
+    .map((entry) => {
+      const recipients = recipientsOf(entry.to, outcomes.get(entry.callId))
+      return {
+        seq: 0,
+        from: COORDINATOR_NAME,
+        to: recipients.names,
+        text: entry.text,
+        time: entry.event.time,
+        delivery: recipients.delivery,
+      }
     })
-  }
-  if (posts.length === 0) return undefined
-  return posts.slice(-limit).map((post, index) => ({ ...post, seq: index + 1 }))
+  return posts.slice(-wanted).map((post, index) => ({ ...post, seq: index + 1 }))
 }
 
-/** Read the last `max` events of one session as full events, in ascending order. */
-async function readTail(
+/**
+ * Sequence numbers of the calls to read, newest first.
+ *
+ * The semantic scan answers exactly the `tool/call` events whose text starts
+ * with the tool name, so a call for another tool that merely mentions
+ * `swarm_post` in its arguments is not a candidate. Without the scan, every
+ * `tool/call` header is a candidate and the reader stops early on position.
+ */
+async function findPostCandidates(
   query: SessionQueryLike,
   sessionId: string,
-  records: readonly LogRecord[],
-  max: number,
-): Promise<LogEvent[]> {
-  const chunk = records.slice(Math.max(0, records.length - max))
-  const collected: LogEvent[] = []
-  let end = chunk.length - 1
-  while (end >= 0) {
-    const first = Math.max(0, end - (READ_WINDOW - 1))
-    const lastSeq = chunk[end]?.seq
-    const firstSeq = chunk[first]?.seq
-    if (lastSeq === undefined || firstSeq === undefined) break
-    const window = await query.readEvent({
-      sessionId,
-      seq: lastSeq,
-      before: Math.min(READ_WINDOW - 1, lastSeq - firstSeq),
-    })
-    collected.unshift(...window.events)
-    end = first - 1
+  wanted: number,
+): Promise<number[]> {
+  const cap = Math.min(wanted + BOARD_CALL_MARGIN, BOARD_POSTS_MAX)
+  if (typeof query.filterEvents === 'function') {
+    try {
+      const hits = await query.filterEvents(sessionId, [
+        { kind: 'type', values: ['tool/call'] },
+        { kind: 'text', text: POST_TOOL },
+      ])
+      const matched = hits
+        .filter(hit => firstLine(hit.text) === POST_TOOL)
+        .map(hit => hit.seq)
+        .sort((left, right) => left - right)
+      // A scan that answered is the whole answer: no matches means this
+      // conversation never posted, and the header fallback would only re-read
+      // the same log.
+      return matched.slice(-cap).reverse()
+    } catch {
+      // A host whose scanner cannot answer still gets the header fallback.
+    }
   }
-  return collected.sort((left, right) => left.seq - right.seq)
+  const records = await query.listEvents(sessionId)
+  const calls = records
+    .filter(record => record.type === 'tool/call')
+    .map(record => record.seq)
+    .sort((left, right) => left - right)
+  return calls.slice(-BOARD_POSTS_MAX).reverse()
+}
+
+/** The first line of a scanned document, which is the event's tool name. */
+function firstLine(text: string): string {
+  const newline = text.indexOf('\n')
+  return (newline < 0 ? text : text.slice(0, newline)).trim()
+}
+
+/**
+ * Read one candidate call plus the events right after it.
+ * @param query - the host service.
+ * @param sessionId - session to read.
+ * @param seq - the candidate call's sequence number.
+ * @returns the window, or `undefined` when the read fails.
+ */
+async function readWindow(
+  query: SessionQueryLike,
+  sessionId: string,
+  seq: number,
+): Promise<EventWindow | undefined> {
+  try {
+    return await query.readEvent({ sessionId, seq, after: BOARD_CONTEXT_AFTER })
+  } catch {
+    // A dropped or moved event costs that post, not the board.
+    return undefined
+  }
 }
 
 /** One full event, or `undefined` when the read fails. */
