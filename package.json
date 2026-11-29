@@ -16,6 +16,7 @@
   "homepage": "https://github.com/ionaryu/dsh-swarm-board#readme",
   "author": "SwinT",
   "type": "module",
+  "packageManager": "pnpm@11.28.5",
   "main": "lib/index.js",
   "exports": {
     ".": {
@@ -92,12 +93,12 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "link:E:/deepseek-harness/vendor/cordis",
-    "@deepseek-ai/dsh-agent": "link:E:/deepseek-harness/packages/core/agent",
-    "@deepseek-ai/dsh-commands": "link:E:/deepseek-harness/packages/interaction/commands",
-    "@deepseek-ai/dsh-llm": "link:E:/deepseek-harness/packages/llm/llm",
-    "@deepseek-ai/dsh-subagent": "link:E:/deepseek-harness/packages/subagent/subagent",
-    "@deepseek-ai/dsh-tools": "link:E:/deepseek-harness/packages/core/tools",
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-commands": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-subagent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
     "@types/node": "^24.0.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.9.0",
