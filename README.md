@@ -19,6 +19,9 @@ DeepSeek Harness can already run several agents, but a conversation has no way t
 ### Install
 
 ```sh
+# From npm (published from CI with a provenance attestation).
+dsh plugin --profile web add dsh-swarm-board
+
 # From GitHub: the repository commits its built lib/index.js, so no build runs.
 dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 
