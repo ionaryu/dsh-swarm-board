@@ -37,6 +37,7 @@ function harness(options: { failSends?: boolean } = {}): {
   const record: Recorded = { activations: [], sends: [], interrupts: [], disposed: [] }
   const activity = new Map<string, 'running' | 'inactive'>()
   const memberSessions = new Set<string>()
+  const nameById = new Map<string, string>()
   let nextChild = 1
   const subagents = {
     async startActivation(spec: Record<string, unknown>): Promise<SubagentActivation> {
@@ -45,6 +46,7 @@ function harness(options: { failSends?: boolean } = {}): {
       activity.set(childId, 'running')
       memberSessions.add(childId)
       const name = String(spec.name)
+      nameById.set(childId, name)
       const activation = {
         childId,
         name,
@@ -78,6 +80,7 @@ function harness(options: { failSends?: boolean } = {}): {
         hasChildren: false,
         parentId: 'session-lead',
         depth: 1,
+        path: `lead/${nameById.get(id) ?? id}`,
       }))
     },
     capacityOf(): { running: number; limit: number } {
@@ -206,6 +209,24 @@ describe('swarm_add_member', () => {
     const swarm = h.runtime.store.forCoordinator('session-lead')
     expect(swarm?.members.get('parser')?.state).toBe('waiting')
     expect(swarm?.posts.map(post => post.text)).toContain('@parser settled (completed)')
+  })
+
+  it('refuses a name an earlier swarm in the conversation already used', async () => {
+    const h = harness()
+    const handler = h.command().handler
+    const run = (rawInput: string, id: string) => handler({
+      commandId: id as never,
+      agent: h.lead as never,
+      rawInput,
+      attachments: [],
+      signal: new AbortController().signal,
+    })
+    await run('first swarm', 'c1')
+    await h.addMember(h.lead, { name: 'scout', brief: 'x' })
+    await run('stop', 'c2')
+    await run('second swarm', 'c3')
+    await expect(h.addMember(h.lead, { name: 'scout', brief: 'y' })).rejects.toThrow(/already carried by a subagent/)
+    await expect(h.addMember(h.lead, { name: 'scout-2', brief: 'y' })).resolves.toContain('Started @scout-2')
   })
 })
 

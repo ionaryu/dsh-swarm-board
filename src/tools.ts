@@ -104,6 +104,11 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       if (swarm.members.has(name)) {
         throw new Error(`@${name} is already a member of this swarm; pick another name`)
       }
+      if ((await takenNames(runtime, swarm)).has(name)) {
+        throw new Error(
+          `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here; pick another name`,
+        )
+      }
       const live = liveMembers(swarm)
       if (live.length >= runtime.config.maxMembers) {
         throw new Error(`this swarm already has ${live.length} live members (maxMembers); remove one before adding another`)
@@ -448,6 +453,32 @@ function capacityOf(
     logWarn(runtime, 'could not read subagent capacity', error)
     return undefined
   }
+}
+
+/**
+ * Names already carried by subagents under this coordinator.
+ *
+ * A child outlives this plugin's membership index, so a name an earlier swarm
+ * of the same conversation used stays reserved in the subagent runtime even
+ * after the swarm closed. Checking the catalog turns that collision into one
+ * actionable message instead of the runtime's start failure.
+ * @param runtime - services, store, and configuration.
+ * @param swarm - the swarm the new member joins.
+ * @returns the leaf names of every named child under the coordinator.
+ */
+async function takenNames(runtime: SwarmRuntime, swarm: Swarm): Promise<ReadonlySet<string>> {
+  const names = new Set<string>()
+  try {
+    const rows = await runtime.ctx.subagents.listDescendants(asSessionId(swarm.coordinatorId))
+    for (const row of rows) {
+      if (row.kind !== 'child' || row.path === undefined) continue
+      const leaf = row.path.split('/').pop()
+      if (leaf !== undefined && leaf !== '') names.add(leaf)
+    }
+  } catch (error) {
+    logWarn(runtime, 'could not read subagent names', error)
+  }
+  return names
 }
 
 /**

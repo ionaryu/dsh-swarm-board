@@ -146,6 +146,7 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 <a id="known-limitations-and-deferred-work"></a>
 
 - **The board index is per process.** Numbering, member roles, and recovered names live in memory; after a host restart, `swarm_read` starts empty and `/swarm status` reports no swarm, although every delivered post remains in the session logs. The coordinator's own swarm cannot be re-adopted.
+- **Member names stay reserved in the conversation.** A member's child session outlives its swarm, so adding a second member with a name an earlier swarm used is refused with an explicit message; pick another name.
 - **No automatic monitor.** The `monitor` role exists and is briefed, but nothing wakes it on a quiet board; the coordinator must mention it.
 - **Members share the workspace.** No per-member working copies are created, so overlapping edits collide exactly as they would with parallel subagents.
 - **Board tools must reach the member's preset.** The plugin registers them at profile scope, which every agent inherits; a member preset that restricts tools would leave the member unable to post, and it would fall back to its final summary in the completion notice.
