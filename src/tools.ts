@@ -5,7 +5,7 @@
  * Every tool reads the calling session's swarm, so the coordinator and its
  * members use the same definitions. Mentions are the only delivery path: a
  * post wakes the members it names and stays on the board for everyone else.
- * @module dsh-swarm/tools
+ * @module dsh-swarm-board/tools
  */
 
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'

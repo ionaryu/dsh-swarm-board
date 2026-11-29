@@ -6,7 +6,7 @@
  * adds no model turn. `/swarm status` and `/swarm stop` act on the swarm this
  * conversation owns without submitting anything, including one rebuilt from
  * the subagent catalog after a reload.
- * @module dsh-swarm/command
+ * @module dsh-swarm-board/command
  */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'

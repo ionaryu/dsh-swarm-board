@@ -4,7 +4,7 @@
  * Every value a deployment can reasonably vary is a validated field: the
  * plugin mounts with defaults, and a wrong value fails the load instead of
  * failing the first delegation.
- * @module dsh-swarm/config
+ * @module dsh-swarm-board/config
  */
 
 /** Fully resolved configuration after defaults and validation. */
@@ -111,7 +111,7 @@ function readMapping(raw: unknown): Record<string, unknown> {
  * @returns the error to throw.
  */
 function invalid(message: string): Error {
-  return new Error(`dsh-swarm: ${message}`)
+  return new Error(`dsh-swarm-board: ${message}`)
 }
 
 /**

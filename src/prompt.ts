@@ -1,7 +1,7 @@
 /**
  * Model-facing text for the swarm: the coordinator's instructions, each
  * member's brief, and the board and status views the tools render.
- * @module dsh-swarm/prompt
+ * @module dsh-swarm-board/prompt
  */
 
 import { COORDINATOR_NAME, RESERVED_NAMES } from './mentions.ts'

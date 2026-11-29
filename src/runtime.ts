@@ -6,7 +6,7 @@
  * store, and the subagent catalog of the conversation's tree root. The catalog
  * read is the durable one — it loads no Agent, so it still answers when every
  * activation is gone.
- * @module dsh-swarm/runtime
+ * @module dsh-swarm-board/runtime
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -438,7 +438,7 @@ export function providerProblem(runtime: SwarmRuntime, name: string): string | u
  * @param error - the failure.
  */
 export function logWarn(runtime: SwarmRuntime, message: string, error: unknown): void {
-  runtime.ctx.logger.warn(`dsh-swarm: %s: %s`, message, errorText(error))
+  runtime.ctx.logger.warn(`dsh-swarm-board: %s: %s`, message, errorText(error))
 }
 
 /**

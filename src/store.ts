@@ -7,7 +7,7 @@
  * every tool result, so the store never has to survive a restart for the
  * transcript to stay complete; it is rebuilt on demand from the subagent
  * catalog when a member keeps working after a reload.
- * @module dsh-swarm/store
+ * @module dsh-swarm-board/store
  */
 
 import type {

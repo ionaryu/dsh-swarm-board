@@ -6,7 +6,7 @@
  * different copy than the one the session loop uses. The function it replaces
  * only stamps a fresh uuid and deep-freezes, so the message is built here as
  * plain data and declared into the merge-extensible source map at compile time.
- * @module dsh-swarm/message
+ * @module dsh-swarm-board/message
  */
 
 import { randomUUID } from 'node:crypto'

@@ -4,7 +4,7 @@
  * A board post reaches the members it mentions; everything else stays on the
  * board for `swarm_read`. Mentions are resolved against the live membership,
  * so a removed member is reported instead of silently skipped.
- * @module dsh-swarm/mentions
+ * @module dsh-swarm-board/mentions
  */
 
 import type { SwarmMember } from './types.ts'

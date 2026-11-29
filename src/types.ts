@@ -1,7 +1,7 @@
 /**
  * Shared records for one swarm: who is on it, what the board says, and which
  * conversation owns it. Runtime-only types; nothing here reaches the model.
- * @module dsh-swarm/types
+ * @module dsh-swarm-board/types
  */
 
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'

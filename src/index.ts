@@ -1,5 +1,5 @@
 /**
- * dsh-swarm — a `/swarm` command for DeepSeek Harness.
+ * dsh-swarm-board — a `/swarm` command for DeepSeek Harness.
  *
  * `/swarm <task>` turns the conversation into a swarm coordinator: it splits
  * the task across named members, each running in its own subagent session, and
@@ -9,7 +9,7 @@
  * The plugin holds no runtime import of a harness package; it uses the Cordis
  * context it is given and builds its messages as plain data, so a profile can
  * resolve `@deepseek-ai/*` however it likes.
- * @module dsh-swarm
+ * @module dsh-swarm-board
  */
 
 import type { Context } from '@deepseek-ai/cordis'

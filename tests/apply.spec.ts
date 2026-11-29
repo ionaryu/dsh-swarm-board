@@ -88,7 +88,7 @@ describe('apply', () => {
 
   it('fails the load on an invalid configuration', () => {
     const { ctx } = host()
-    expect(() => apply(ctx, { maxMembers: 0 })).toThrow(/dsh-swarm: maxMembers/)
+    expect(() => apply(ctx, { maxMembers: 0 })).toThrow(/dsh-swarm-board: maxMembers/)
   })
 
   it('keeps the tools when no command surface is composed', () => {
