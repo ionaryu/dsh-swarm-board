@@ -25,8 +25,8 @@ dsh plugin --profile web add dsh-swarm-board
 # From GitHub: the repository commits its built lib/index.js, so no build runs.
 dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 
-# From a local checkout — the path used during development.
-dsh plugin --profile web add file:E:/dsh-plugins/dsh-swarm-board
+# From a local checkout — a development-only install.
+dsh plugin --profile web add file:<path-to-checkout>
 ```
 
 In the Web GUI, **Plugins** → **Add plugin** installs a local directory the same way. The bundle mounts one row (`swarm-board`) and needs no configuration to start.
