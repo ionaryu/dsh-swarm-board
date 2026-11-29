@@ -4,7 +4,8 @@
  * `/swarm <task>` makes the current conversation the coordinator by submitting
  * the coordinator instructions as the next step's input; the command itself
  * adds no model turn. `/swarm status` and `/swarm stop` act on the swarm this
- * conversation owns without submitting anything.
+ * conversation owns without submitting anything, including one rebuilt from
+ * the subagent catalog after a reload.
  * @module dsh-swarm/command
  */
 
@@ -13,12 +14,28 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import { swarmMessage } from './message.ts'
 import { coordinatorBrief, formatStatus, titleFromTask } from './prompt.ts'
 import {
+  clearStoppedRoot,
   errorText,
+  liveMembers,
   logWarn,
+  markStoppedRoot,
   memberActivity,
+  providerProblem,
+  resolveSwarm,
+  stopMember,
   type SwarmRuntime,
 } from './runtime.ts'
 import type { Swarm } from './types.ts'
+
+/** How one `/swarm stop` went. */
+interface StopReport {
+  /** Live members whose removal was attempted. */
+  readonly removed: number
+  /** Members confirmed idle without an activation left to release. */
+  readonly idle: number
+  /** Members whose session could not be confirmed stopped, with the reason. */
+  readonly failures: readonly string[]
+}
 
 /**
  * Build the `/swarm` command.
@@ -32,30 +49,32 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
     input: { hint: '<task> | status | stop' },
     async handler({ agent, rawInput }) {
       const request = rawInput.trim()
-      const existing = runtime.store.forCoordinator(agent.id)
 
       if (request === '' || request === 'help') {
-        return { kind: 'success', text: usage(runtime, existing) }
+        return { kind: 'success', text: usage(runtime, runtime.store.forCoordinator(agent.id)) }
       }
       if (request === 'status') {
-        if (existing === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
-        const activity = await memberActivity(runtime, existing)
-        return { kind: 'success', text: formatStatus(existing, activity) }
+        const swarm = await resolveSwarm(runtime, agent)
+        if (swarm === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
+        return { kind: 'success', text: formatStatus(swarm, await memberActivity(runtime, swarm)) }
       }
       if (request === 'stop') {
-        if (existing === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
-        if (existing.closed) return { kind: 'success', text: `Swarm "${existing.title}" is already stopped.` }
-        const removed = await stopSwarm(runtime, existing, agent)
-        return {
-          kind: 'success',
-          text: `Swarm "${existing.title}" stopped${removed === 0 ? '' : `; ${removed} member${removed === 1 ? '' : 's'} removed`}.`,
-        }
+        const swarm = await resolveSwarm(runtime, agent)
+        if (swarm === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
+        if (swarm.closed) return { kind: 'success', text: `Swarm "${swarm.title}" is already stopped.` }
+        return { kind: 'success', text: stopText(swarm, await stopSwarm(runtime, swarm, agent)) }
       }
+
+      const existing = await resolveSwarm(runtime, agent)
       if (existing !== undefined && !existing.closed) {
         return {
           kind: 'error',
           text: `Swarm "${existing.title}" is still running. Use /swarm status to inspect it or /swarm stop before starting another.`,
         }
+      }
+      const providerIssue = providerProblem(runtime, runtime.config.provider)
+      if (providerIssue !== undefined) {
+        return { kind: 'error', text: `Cannot start a swarm: ${providerIssue}.` }
       }
       if (request.length > runtime.config.maxTaskChars) {
         return { kind: 'error', text: `The task is longer than ${runtime.config.maxTaskChars} characters; shorten it first.` }
@@ -86,6 +105,10 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
         logWarn(runtime, 'could not submit the coordinator instructions', error)
         return { kind: 'error', text: `Could not start the swarm: ${errorText(error)}` }
       }
+      // A started swarm revives this conversation, so a previous `/swarm stop`
+      // must not keep blocking recovery for the same root. A failed start
+      // leaves the marker in place, because nothing was revived.
+      clearStoppedRoot(agent.id)
       return {
         kind: 'success',
         text: `Swarm "${title}" started. The coordinator now splits the task into named members on a shared board; use /swarm status to watch it and /swarm stop to end it.`,
@@ -95,32 +118,26 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
 }
 
 /**
- * Stop a swarm: interrupt and dispose every live member.
+ * Stop a swarm: remove every live member, then close it.
  * @param runtime - services, store, and configuration.
  * @param swarm - the swarm to stop.
  * @param coordinator - the agent that owns it.
- * @returns how many members were removed.
+ * @returns how many removals were attempted and which sessions may still run.
  */
-async function stopSwarm(runtime: SwarmRuntime, swarm: Swarm, coordinator: Agent): Promise<number> {
+async function stopSwarm(runtime: SwarmRuntime, swarm: Swarm, coordinator: Agent): Promise<StopReport> {
+  const failures: string[] = []
   let removed = 0
-  for (const member of swarm.members.values()) {
-    if (member.state === 'killed') continue
-    member.state = 'killed'
+  let idle = 0
+  for (const member of liveMembers(swarm)) {
+    const outcome = await stopMember(runtime, swarm, member, coordinator)
     removed += 1
-    try {
-      runtime.ctx.subagents.interrupt(
-        member.sessionId as Parameters<typeof runtime.ctx.subagents.interrupt>[0],
-        { kind: 'ancestor', agent: coordinator },
-      )
-    } catch (error) {
-      logWarn(runtime, `could not interrupt @${member.name}`, error)
-    }
-    try {
-      await member.run?.dispose()
-    } catch (error) {
-      logWarn(runtime, `could not dispose @${member.name}`, error)
+    if (outcome.idleWithoutActivation) idle += 1
+    if (!(outcome.interrupted && (outcome.released || outcome.idleWithoutActivation))) {
+      failures.push(`@${outcome.name}: ${outcome.failures.join('; ')}`)
     }
   }
+  // Remember the stop so recovery cannot rebuild this swarm in the same process.
+  markStoppedRoot(swarm.coordinatorId)
   runtime.store.append(swarm, {
     from: 'swarm',
     to: [],
@@ -129,7 +146,35 @@ async function stopSwarm(runtime: SwarmRuntime, swarm: Swarm, coordinator: Agent
     notice: true,
   })
   runtime.store.close(swarm)
-  return removed
+  return { removed, idle, failures }
+}
+
+/**
+ * Describe what one stop actually did.
+ * @param swarm - the stopped swarm.
+ * @param report - the removal results.
+ * @returns the command text.
+ */
+function stopText(swarm: Swarm, report: StopReport): string {
+  const members = report.removed === 0
+    ? 'it had no live members'
+    : `${report.removed} member${report.removed === 1 ? '' : 's'} removed`
+  const parts = [`Swarm "${swarm.title}" stopped; ${members}.`]
+  if (swarm.recovered) {
+    parts.push('This swarm was rebuilt from the subagent catalog, so its board history was already gone.')
+  }
+  if (report.idle > 0) {
+    parts.push(
+      `${report.idle} of them had no activation left to release and the catalog reports `
+      + `${report.idle === 1 ? 'it' : 'them'} idle, so ${report.idle === 1 ? 'it is' : 'they are'} no longer running.`,
+    )
+  }
+  if (report.failures.length > 0) {
+    parts.push(`These sessions may still be running: ${report.failures.join('; ')}.`)
+  } else if (report.removed > 0) {
+    parts.push('No member session is still running.')
+  }
+  return parts.join(' ')
 }
 
 /**

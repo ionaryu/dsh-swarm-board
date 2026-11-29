@@ -24,6 +24,35 @@ export interface SwarmMember {
   readonly run?: SubagentActivation
 }
 
+/** How a subagent catalog branch failed to describe itself. */
+export type UnreadableReason = 'corrupt' | 'unsupported' | 'unavailable'
+
+/**
+ * One branch the catalog read reported as a diagnostic row rather than a child.
+ * `corrupt` and `unavailable` stop that branch; `unsupported` means an unknown
+ * child mode whose readable catalog was still traversed.
+ */
+export interface UnreadableBranch {
+  /** Session id of the child whose catalog could not be read or interpreted. */
+  readonly sessionId: string
+  readonly reason: UnreadableReason
+  /** Slash-separated name path, when the catalog recorded one. */
+  readonly path?: string
+}
+
+/** What happened to one recipient of a board post. */
+export interface DeliveryOutcome {
+  /** Board name the post addressed. */
+  readonly name: string
+  /** Durable session id the send targeted; absent when the name had no session. */
+  readonly sessionId?: string
+  readonly outcome: 'delivered' | 'failed'
+  /** Harness error code, when the failure carried one. */
+  readonly code?: string
+  /** Short failure reason, when the failure reported one. */
+  readonly reason?: string
+}
+
 /** One message on the shared board, numbered per swarm. */
 export interface BoardPost {
   /** Monotonic per-swarm sequence, starting at 1. */
@@ -36,6 +65,8 @@ export interface BoardPost {
   readonly time: number
   /** A runtime notice rather than a member's message. */
   readonly notice?: true
+  /** Per-recipient delivery outcome; empty for a notice or a post that wakes nobody. */
+  readonly delivery: readonly DeliveryOutcome[]
 }
 
 /** One swarm, owned by the conversation whose coordinator started it. */
@@ -49,4 +80,10 @@ export interface Swarm {
   readonly posts: BoardPost[]
   closed: boolean
   nextSeq: number
+  /** Posts the board limit dropped since this swarm started. */
+  droppedPosts: number
+  /** True when membership was rebuilt from the subagent catalog after a reload. */
+  readonly recovered: boolean
+  /** Unreadable catalog branches the recovery read reported. */
+  readonly unreadable?: readonly UnreadableBranch[]
 }

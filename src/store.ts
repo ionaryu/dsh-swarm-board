@@ -10,7 +10,13 @@
  * @module dsh-swarm/store
  */
 
-import type { BoardPost, Swarm, SwarmMember } from './types.ts'
+import type {
+  BoardPost,
+  DeliveryOutcome,
+  Swarm,
+  SwarmMember,
+  UnreadableBranch,
+} from './types.ts'
 
 /** What one store keeps and how much of it. */
 export interface SwarmStoreOptions {
@@ -20,8 +26,32 @@ export interface SwarmStoreOptions {
   readonly now: () => number
 }
 
-/** A post before the store assigns its sequence number. */
-export type NewPost = Omit<BoardPost, 'seq'>
+/** A post before the store assigns its sequence number and delivery record. */
+export type NewPost = Omit<BoardPost, 'seq' | 'delivery'>
+
+/** The part of the board one store still holds, and how much it lost. */
+export interface BoardSpan {
+  /** Sequence of the oldest held post; 0 when nothing is held. */
+  readonly first: number
+  /** Sequence of the newest held post; 0 when nothing is held. */
+  readonly last: number
+  /** How many posts this swarm ever wrote. */
+  readonly written: number
+  /** How many of them the board limit dropped. */
+  readonly dropped: number
+}
+
+/** What one swarm is created from. */
+export interface NewSwarm {
+  readonly title: string
+  readonly task: string
+  readonly coordinatorId: string
+  readonly provider: string
+  /** Membership came from the subagent catalog, not from this process's memory. */
+  readonly recovered?: boolean
+  /** Unreadable catalog branches the recovery read reported. */
+  readonly unreadable?: readonly UnreadableBranch[]
+}
 
 /** Swarms owned by this process, indexed by coordinator and member session. */
 export class SwarmStore {
@@ -46,12 +76,7 @@ export class SwarmStore {
    * @param input - title, task, owning coordinator session, and subagent provider.
    * @returns the created swarm.
    */
-  create(input: {
-    readonly title: string
-    readonly task: string
-    readonly coordinatorId: string
-    readonly provider: string
-  }): Swarm {
+  create(input: NewSwarm): Swarm {
     const swarm: Swarm = {
       title: input.title,
       task: input.task,
@@ -62,6 +87,9 @@ export class SwarmStore {
       posts: [],
       closed: false,
       nextSeq: 1,
+      droppedPosts: 0,
+      recovered: input.recovered ?? false,
+      ...(input.unreadable === undefined ? {} : { unreadable: input.unreadable }),
     }
     this.byCoordinator.set(input.coordinatorId, swarm)
     return swarm
@@ -105,18 +133,63 @@ export class SwarmStore {
   }
 
   /**
+   * Mark a member removed and stop resolving its session to this swarm.
+   *
+   * The member record stays so the board can report it and so its name keeps
+   * failing for replacement work; only the session index is dropped, which is
+   * what makes a later tool call from that session unreachable.
+   * @param swarm - the owning swarm.
+   * @param name - the member to remove.
+   * @returns the removed member, or undefined when no member has that name.
+   */
+  killMember(swarm: Swarm, name: string): SwarmMember | undefined {
+    const member = swarm.members.get(name)
+    if (member === undefined) return undefined
+    member.state = 'killed'
+    if (this.byMember.get(member.sessionId) === swarm) this.byMember.delete(member.sessionId)
+    return member
+  }
+
+  /**
    * Append one post, assigning the next sequence number and trimming the board.
    * @param swarm - the owning swarm.
    * @param post - the post body, sender, recipients, and time.
-   * @returns the stored post with its sequence number.
+   * @returns the stored post with its sequence number and an empty delivery record.
    */
   append(swarm: Swarm, post: NewPost): BoardPost {
-    const stored: BoardPost = { ...post, seq: swarm.nextSeq }
+    const stored: BoardPost = { ...post, seq: swarm.nextSeq, delivery: [] }
     swarm.nextSeq += 1
     swarm.posts.push(stored)
-    const excess = swarm.posts.length - this.options.boardLimit
-    if (excess > 0) swarm.posts.splice(0, excess)
+    this.trim(swarm)
     return stored
+  }
+
+  /**
+   * Record what delivery reached for one stored post.
+   * @param swarm - the owning swarm.
+   * @param post - the post as {@link append} returned it.
+   * @param delivery - one outcome per recipient.
+   * @returns the stored post carrying the delivery record.
+   */
+  setDelivery(swarm: Swarm, post: BoardPost, delivery: readonly DeliveryOutcome[]): BoardPost {
+    const stored: BoardPost = { ...post, delivery }
+    const at = swarm.posts.indexOf(post)
+    if (at >= 0) swarm.posts[at] = stored
+    return stored
+  }
+
+  /**
+   * Describe the retained board window and what the limit dropped.
+   * @param swarm - the swarm to inspect.
+   * @returns the held span, the number of posts ever written, and the dropped count.
+   */
+  span(swarm: Swarm): BoardSpan {
+    return {
+      first: swarm.posts[0]?.seq ?? 0,
+      last: swarm.posts[swarm.posts.length - 1]?.seq ?? 0,
+      written: swarm.nextSeq - 1,
+      dropped: swarm.droppedPosts,
+    }
   }
 
   /**
@@ -125,5 +198,16 @@ export class SwarmStore {
    */
   close(swarm: Swarm): void {
     swarm.closed = true
+  }
+
+  /**
+   * Drop the oldest posts beyond the configured limit and count them.
+   * @param swarm - the swarm whose board to trim.
+   */
+  private trim(swarm: Swarm): void {
+    const excess = swarm.posts.length - this.options.boardLimit
+    if (excess <= 0) return
+    swarm.posts.splice(0, excess)
+    swarm.droppedPosts += excess
   }
 }

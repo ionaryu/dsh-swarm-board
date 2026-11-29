@@ -1,17 +1,26 @@
 /**
  * Lookups shared by the command and the tools: which swarm a session belongs
  * to, what state its members are in, and how to reach the subagent service.
+ *
+ * Membership survives a plugin reload through two sources: this process's
+ * store, and the subagent catalog of the conversation's tree root. The catalog
+ * read is the durable one — it loads no Agent, so it still answers when every
+ * activation is gone.
  * @module dsh-swarm/runtime
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.ts'
 import { COORDINATOR_NAME } from './mentions.ts'
-import type { MemberActivity } from './prompt.ts'
+import type { MemberActivity, StatusReport } from './prompt.ts'
 import type { SwarmStore } from './store.ts'
-import type { Swarm, SwarmMember } from './types.ts'
+import type { MemberRole, Swarm, SwarmMember, UnreadableBranch } from './types.ts'
+
+/** A catalog row that reports an unreadable or unsupported branch. */
+type DiagnosticRow = Extract<SubagentDescendantListEntry, { kind: 'diagnostic' }>
 
 /** Everything one tool or command call reads besides its own arguments. */
 export interface SwarmRuntime {
@@ -22,6 +31,67 @@ export interface SwarmRuntime {
 
 /** A session id in the branding the subagent service expects. */
 export type SessionIdLike = Parameters<Context['subagents']['sendMessage']>[1]
+
+/** Title a swarm reports when its record was rebuilt from the catalog. */
+const RECOVERED_TITLE = '(recovered swarm)'
+
+/** Task a swarm reports when its record was rebuilt from the catalog. */
+const RECOVERED_TASK = '(task text unavailable after reload)'
+
+/** Brief each recovered member carries: its original brief lived in the lost store. */
+const RECOVERED_BRIEF = '(brief unavailable after reload; ask the coordinator to restate the work)'
+
+/**
+ * Tree roots a human stopped in this process.
+ *
+ * Module scope on purpose: a plugin reload re-runs `apply()` but keeps loaded
+ * modules, so this set is the only memory that stops `/swarm stop` from being
+ * undone by the recovery path in the same process.
+ */
+const STOPPED_ROOTS = new Set<string>()
+
+/**
+ * Member sessions removed in this process.
+ *
+ * Module scope for the same reason as STOPPED_ROOTS: the subagent catalog is
+ * append-only and keeps removed children, so without this memory a reload would
+ * put a removed member back on the board.
+ */
+const KILLED_SESSIONS = new Set<string>()
+
+/**
+ * Remember that a conversation's swarm was stopped by its user.
+ * @param rootId - the coordinator session id at the root of the subagent tree.
+ */
+export function markStoppedRoot(rootId: string): void {
+  STOPPED_ROOTS.add(rootId)
+}
+
+/**
+ * Forget a stop, because the conversation started a new swarm for that root.
+ * @param rootId - the coordinator session id at the root of the subagent tree.
+ */
+export function clearStoppedRoot(rootId: string): void {
+  STOPPED_ROOTS.delete(rootId)
+}
+
+/**
+ * Whether this process already stopped the swarm of one tree root.
+ * @param rootId - the coordinator session id at the root of the subagent tree.
+ * @returns true when recovery must not rebuild that swarm.
+ */
+function isStoppedRoot(rootId: string): boolean {
+  return STOPPED_ROOTS.has(rootId)
+}
+
+/**
+ * Whether this process already removed one member session from its swarm.
+ * @param sessionId - the member session id.
+ * @returns true when recovery must neither list nor resolve that session again.
+ */
+function isKilledSession(sessionId: string): boolean {
+  return KILLED_SESSIONS.has(sessionId)
+}
 
 /**
  * Brand a stored session id for a subagent-service call.
@@ -46,18 +116,54 @@ export function requireAgent(exec: ToolRunContext): Agent {
 }
 
 /**
- * Find the swarm this agent coordinates.
+ * Find the swarm this agent coordinates, recovering it from the subagent
+ * catalog when this process lost its record.
  * @param runtime - services, store, and configuration.
  * @param agent - the calling agent.
  * @returns the live swarm.
- * @throws when this conversation has no open swarm.
+ * @throws when this conversation has no open swarm, or when the caller is a member.
  */
-export function requireCoordinator(runtime: SwarmRuntime, agent: Agent): Swarm {
-  const swarm = runtime.store.forCoordinator(agent.id)
-  if (swarm === undefined || swarm.closed) {
-    throw new Error('this conversation has no active swarm; start one with `/swarm <task>`')
+export async function requireCoordinator(runtime: SwarmRuntime, agent: Agent): Promise<Swarm> {
+  const known = runtime.store.forCoordinator(agent.id)
+  if (known !== undefined) {
+    if (known.closed) throw stoppedError()
+    return known
   }
-  return swarm
+  const own = rootSwarm(runtime, agent)
+  if (own !== undefined) {
+    const member = memberOf(own, agent.id)
+    if (member !== undefined) {
+      if (member.state === 'killed') throw removedError(member.name)
+      throw new Error(
+        `this session is @${member.name}, a member of the swarm, not its coordinator; only the coordinator adds or removes members`,
+      )
+    }
+    if (own.closed) throw stoppedError()
+    throw new Error(
+      'this session runs in the swarm\'s subagent tree but is not a member of its swarm; only the coordinator adds or removes members',
+    )
+  }
+  const recovered = await recoverSwarm(runtime, agent)
+  if (recovered !== undefined) {
+    if (recovered.name === COORDINATOR_NAME) return recovered.swarm
+    throw new Error(
+      `this session is @${recovered.name}, a member of the swarm, not its coordinator; only the coordinator adds or removes members`,
+    )
+  }
+  throw new Error('this conversation has no active swarm; start one with `/swarm <task>`')
+}
+
+/**
+ * Find the swarm this conversation owns, recovering it when its record is gone.
+ * @param runtime - services, store, and configuration.
+ * @param agent - the calling agent.
+ * @returns the swarm, or undefined when this conversation has none.
+ */
+export async function resolveSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Swarm | undefined> {
+  const known = runtime.store.forCoordinator(agent.id)
+  if (known !== undefined) return known
+  const recovered = await recoverSwarm(runtime, agent)
+  return recovered !== undefined && recovered.name === COORDINATOR_NAME ? recovered.swarm : undefined
 }
 
 /**
@@ -65,59 +171,124 @@ export function requireCoordinator(runtime: SwarmRuntime, agent: Agent): Swarm {
  * @param runtime - services, store, and configuration.
  * @param agent - the calling agent, coordinator or member.
  * @returns the swarm and the caller's board name.
- * @throws when the caller belongs to no open swarm.
+ * @throws when the caller belongs to no open swarm, or was removed from one.
  */
-export function requireMemberSwarm(
+export async function requireMemberSwarm(
   runtime: SwarmRuntime,
   agent: Agent,
-): { readonly swarm: Swarm; readonly name: string } {
-  const swarm = runtime.store.for(agent.id)
-  if (swarm !== undefined && !swarm.closed) {
-    if (swarm.coordinatorId === agent.id) return { swarm, name: COORDINATOR_NAME }
-    const member = [...swarm.members.values()].find(entry => entry.sessionId === agent.id)
-    if (member !== undefined) return { swarm, name: member.name }
+): Promise<{ readonly swarm: Swarm; readonly name: string }> {
+  const swarm = runtime.store.for(agent.id) ?? rootSwarm(runtime, agent)
+  if (swarm !== undefined) {
+    if (swarm.coordinatorId === agent.id) {
+      if (swarm.closed) throw stoppedError()
+      return { swarm, name: COORDINATOR_NAME }
+    }
+    if (swarm.closed) throw stoppedError()
+    const member = memberOf(swarm, agent.id)
+    if (member !== undefined) {
+      if (member.state === 'killed') throw removedError(member.name)
+      return { swarm, name: member.name }
+    }
+    throw new Error('this session is not a member of an active swarm')
   }
-  const adopted = adoptMember(runtime, agent)
-  if (adopted !== undefined) return adopted
+  const recovered = await recoverSwarm(runtime, agent)
+  if (recovered !== undefined) return recovered
   throw new Error('this session is not a member of an active swarm')
 }
 
+/** One recovered swarm and the caller's name on it. */
+interface RecoveredSwarm {
+  readonly swarm: Swarm
+  /** The caller's board name: `lead` when it is the root, else its member name. */
+  readonly name: string
+}
+
 /**
- * Re-register a member that kept working after this process lost its in-memory
- * swarm index, using the subagent catalog's names.
+ * Rebuild one swarm from the subagent catalog of the caller's tree root.
+ *
+ * The catalog is the durable membership record: `rootOf` resolves the tree
+ * root from live runtime ownership (a member whose root is not resident gets
+ * the service's documented error, never a fabricated swarm), and
+ * `listDescendants` reads the root's `subagentCatalog` projection without
+ * loading an Agent. Recovery never starts a child and never wakes anyone.
  * @param runtime - services, store, and configuration.
- * @param agent - the calling agent.
- * @returns the adopted swarm and name, or undefined when the agent is no member.
+ * @param agent - the calling agent, coordinator root or member.
+ * @returns the rebuilt swarm and the caller's name, or undefined when there is
+ * nothing to recover: no live tree root, a stopped or still-recorded swarm, an
+ * unreadable catalog, or no catalog member to seed membership from.
  */
-function adoptMember(
-  runtime: SwarmRuntime,
-  agent: Agent,
-): { readonly swarm: Swarm; readonly name: string } | undefined {
+async function recoverSwarm(runtime: SwarmRuntime, agent: Agent): Promise<RecoveredSwarm | undefined> {
+  let root: Agent
   try {
-    const names = runtime.ctx.subagents.namesOf(agent)
-    if (names.parent === undefined) return undefined
-    const root = runtime.ctx.subagents.rootOf(agent)
-    const swarm = runtime.store.forCoordinator(root.id)
-    if (swarm === undefined || swarm.closed) return undefined
-    const name = names.self.split('/').pop() ?? names.self
-    const known = swarm.members.get(name)
-    if (known !== undefined) {
-      return known.sessionId === agent.id ? { swarm, name } : undefined
-    }
-    const member: SwarmMember = {
-      name,
-      role: 'worker',
-      sessionId: agent.id,
-      brief: '(recovered after reload)',
-      createdAt: runtime.store.now(),
-      state: 'running',
-    }
-    runtime.store.addMember(swarm, member)
-    return { swarm, name }
+    root = runtime.ctx.subagents.rootOf(agent)
   } catch (error) {
-    logWarn(runtime, 'could not recover membership from the subagent catalog', error)
+    logWarn(runtime, 'could not resolve the subagent tree root, so no swarm was recovered', error)
     return undefined
   }
+  // A stopped or still-known swarm is not recovered: `/swarm stop` must not be
+  // undone inside one process, and an existing record owns its own truth.
+  if (isStoppedRoot(root.id) || runtime.store.forCoordinator(root.id) !== undefined) return undefined
+
+  let rows: SubagentDescendantListEntry[]
+  try {
+    rows = await runtime.ctx.subagents.listDescendants(asSessionId(root.id))
+  } catch (error) {
+    logWarn(runtime, 'could not read the subagent catalog, so no swarm was recovered', error)
+    return undefined
+  }
+
+  // The catalog read awaits, so another call may have recovered this root in
+  // the meantime. Joining that record keeps one coordinator owning one swarm;
+  // without this check the later caller overwrites byCoordinator while the
+  // earlier swarm's members stay indexed by session.
+  const concurrent = runtime.store.forCoordinator(root.id)
+  if (concurrent !== undefined) {
+    if (agent.id === root.id) return { swarm: concurrent, name: COORDINATOR_NAME }
+    const member = memberOf(concurrent, agent.id)
+    if (member === undefined || member.state === 'killed') return undefined
+    return { swarm: concurrent, name: member.name }
+  }
+
+  const members: SwarmMember[] = []
+  const unreadable: UnreadableBranch[] = []
+  let callerName: string | undefined
+  for (const row of rows) {
+    if (row.kind === 'diagnostic') {
+      unreadable.push(branchOf(row))
+      continue
+    }
+    if (row.depth !== 1) continue
+    // A member this process removed stays removed: the catalog still lists it.
+    if (isKilledSession(row.id)) continue
+    const role = swarmRole(row.label)
+    const name = role === undefined ? undefined : rowName(row)
+    if (role === undefined || name === undefined) continue
+    members.push({
+      name,
+      role,
+      sessionId: row.id,
+      brief: RECOVERED_BRIEF,
+      createdAt: runtime.store.now(),
+      state: row.activity === 'running' ? 'running' : 'waiting',
+    })
+    if (row.id === agent.id) callerName = name
+  }
+  // A conversation that never ran this plugin has no labelled children, so it
+  // must not acquire a swarm just because a tool was called in it.
+  if (members.length === 0) return undefined
+  const name = agent.id === root.id ? COORDINATOR_NAME : callerName
+  if (name === undefined) return undefined
+
+  const swarm = runtime.store.create({
+    title: RECOVERED_TITLE,
+    task: RECOVERED_TASK,
+    coordinatorId: root.id,
+    provider: runtime.config.provider,
+    recovered: true,
+    unreadable,
+  })
+  for (const member of members) runtime.store.addMember(swarm, member)
+  return { swarm, name }
 }
 
 /**
@@ -130,27 +301,134 @@ export function liveMembers(swarm: Swarm): SwarmMember[] {
 }
 
 /**
- * Read current member activity from the subagent runtime.
+ * Read current member activity and catalog diagnostics from the subagent runtime.
  * @param runtime - services, store, and configuration.
  * @param swarm - the swarm to inspect.
- * @returns activity by member session id; unknown when the catalog is unreadable.
+ * @returns activity by member session id, plus every branch the read could not describe.
  */
-export async function memberActivity(
-  runtime: SwarmRuntime,
-  swarm: Swarm,
-): Promise<ReadonlyMap<string, MemberActivity>> {
+export async function memberActivity(runtime: SwarmRuntime, swarm: Swarm): Promise<StatusReport> {
   const activity = new Map<string, MemberActivity>()
   for (const member of swarm.members.values()) activity.set(member.sessionId, 'unknown')
+  const unreadable: UnreadableBranch[] = [...swarm.unreadable ?? []]
   try {
     const rows = await runtime.ctx.subagents.listDescendants(asSessionId(swarm.coordinatorId))
     for (const row of rows) {
-      if (row.kind !== 'child') continue
+      if (row.kind === 'diagnostic') {
+        unreadable.push(branchOf(row))
+        continue
+      }
       activity.set(row.id, row.activity)
     }
   } catch (error) {
     logWarn(runtime, 'could not read subagent activity', error)
+    unreadable.push({ sessionId: swarm.coordinatorId, reason: 'unavailable' })
   }
-  return activity
+  return {
+    activity,
+    unreadable: dedupeBranches(unreadable),
+    maxChars: runtime.config.maxPostChars,
+  }
+}
+
+/** What removing one member actually did. */
+export interface StopOutcome {
+  /** The member's board name. */
+  readonly name: string
+  /** The activity the catalog reported before the attempt. */
+  readonly was: MemberActivity
+  /** The cancel signal was issued without an error. */
+  readonly interrupted: boolean
+  /** The activation's teardown resolved, releasing the session. */
+  readonly released: boolean
+  /**
+   * No activation survived, but the catalog read after the attempt reports the
+   * session idle — the only confirmation available for a recovered member.
+   */
+  readonly idleWithoutActivation: boolean
+  /** What did not work, as short statements. */
+  readonly failures: readonly string[]
+}
+
+/**
+ * Remove one member: mark it killed, index its session out, then stop its work.
+ *
+ * The return values are not proof of anything: `interrupt` is a fire-and-return
+ * signal that silently no-ops for a non-resident target, and `dispose` resolves
+ * for an already-closed activation. Correctness therefore comes from reporting
+ * each step, not from the fact that no error was thrown.
+ * @param runtime - services, store, and configuration.
+ * @param swarm - the owning swarm.
+ * @param member - the member to remove.
+ * @param coordinator - the exact live agent whose ancestry authorizes the stop.
+ * @returns what each step reported.
+ */
+export async function stopMember(
+  runtime: SwarmRuntime,
+  swarm: Swarm,
+  member: SwarmMember,
+  coordinator: Agent,
+): Promise<StopOutcome> {
+  const was = await activityOf(runtime, swarm, member.sessionId)
+  // Remove it from the swarm first so a tool call from that session cannot slip in.
+  runtime.store.killMember(swarm, member.name)
+  KILLED_SESSIONS.add(member.sessionId)
+  const failures: string[] = []
+  let interrupted = false
+  try {
+    runtime.ctx.subagents.interrupt(asSessionId(member.sessionId), { kind: 'ancestor', agent: coordinator })
+    interrupted = true
+  } catch (error) {
+    failures.push(`interrupt failed: ${short(errorText(error))}`)
+  }
+  let released = false
+  if (member.run === undefined) {
+    failures.push('no activation handle for this session, so nothing released it')
+  } else {
+    try {
+      await member.run.dispose()
+      released = true
+    } catch (error) {
+      failures.push(`teardown failed: ${short(errorText(error))}`)
+    }
+  }
+  // A recovered member has no activation to release, so confirm its state the
+  // only way left: read the catalog again after the cancel signal was issued.
+  const after = member.run !== undefined || !interrupted
+    ? undefined
+    : await activityOf(runtime, swarm, member.sessionId)
+  const idleWithoutActivation = after === 'inactive'
+  return { name: member.name, was, interrupted, released, idleWithoutActivation, failures }
+}
+
+/**
+ * Why the configured subagent provider cannot run swarm members.
+ *
+ * A provider registers with `start` or `prepareContinuable`, but only
+ * `prepareContinuable` children accept a follow-up message — and a mention is a
+ * follow-up. Checking at `/swarm <task>` names the problem while a human is
+ * present to fix the profile; the tools re-check because a provider row can be
+ * added or removed after this plugin loads.
+ * @param runtime - services, store, and configuration.
+ * @param name - the configured provider name.
+ * @returns the problem, or undefined when the provider can run members.
+ */
+export function providerProblem(runtime: SwarmRuntime, name: string): string | undefined {
+  let provider: ReturnType<Context['subagents']['getProvider']>
+  try {
+    provider = runtime.ctx.subagents.getProvider(name)
+  } catch (error) {
+    logWarn(runtime, `could not look up the "${name}" subagent provider`, error)
+    return undefined
+  }
+  if (provider === undefined) {
+    return `no subagent provider named "${name}" is registered; providers are configured in the profile that loads this plugin`
+  }
+  if (provider.prepareContinuable === undefined) {
+    return `subagent provider "${name}" cannot take a follow-up message, and a member is woken by a mention; `
+      + 'the subagent service refuses such a child with "does not accept follow-up input" (NOT_CONTINUABLE). '
+      + `Use a provider that implements prepareContinuable, such as "spawn" or "fork".`
+  }
+  return undefined
 }
 
 /**
@@ -171,4 +449,152 @@ export function logWarn(runtime: SwarmRuntime, message: string, error: unknown):
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
   return String(error)
+}
+
+/**
+ * Read a harness error code from an unknown failure.
+ * @param error - the caught value.
+ * @returns its `code`, when the failure carried a string one.
+ */
+export function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  if (!('code' in error)) return undefined
+  const code = error.code
+  return typeof code === 'string' && code !== '' ? code : undefined
+}
+
+/**
+ * The swarm recorded for this agent's tree root, without creating one.
+ *
+ * A root lookup failure is not logged here: every caller goes on to report the
+ * outcome, and recovery logs the same failure with the context that matters.
+ * @param runtime - services, store, and configuration.
+ * @param agent - a session in the tree.
+ * @returns its root's swarm, or undefined when the root cannot be resolved or has none.
+ */
+function rootSwarm(runtime: SwarmRuntime, agent: Agent): Swarm | undefined {
+  try {
+    return runtime.store.forCoordinator(runtime.ctx.subagents.rootOf(agent).id)
+  } catch {
+    // The root is not resident (a host restart, or a session outside any tree).
+    return undefined
+  }
+}
+
+/**
+ * Find one member by the session it runs in.
+ * @param swarm - the swarm to search.
+ * @param sessionId - the session id to match.
+ * @returns the member, killed or not.
+ */
+function memberOf(swarm: Swarm, sessionId: string): SwarmMember | undefined {
+  for (const member of swarm.members.values()) {
+    if (member.sessionId === sessionId) return member
+  }
+  return undefined
+}
+
+/**
+ * Read one child's activity from the catalog.
+ * @param runtime - services, store, and configuration.
+ * @param swarm - the swarm the child belongs to.
+ * @param sessionId - the child session to look up.
+ * @returns its activity, or `unknown` when the catalog cannot answer.
+ */
+async function activityOf(
+  runtime: SwarmRuntime,
+  swarm: Swarm,
+  sessionId: string,
+): Promise<MemberActivity> {
+  try {
+    const rows = await runtime.ctx.subagents.listDescendants(asSessionId(swarm.coordinatorId))
+    for (const row of rows) {
+      if (row.kind === 'child' && row.id === sessionId) return row.activity
+    }
+  } catch (error) {
+    logWarn(runtime, `could not read the catalog activity of ${sessionId}`, error)
+  }
+  return 'unknown'
+}
+
+/**
+ * Build a branch record from one diagnostic row.
+ * @param row - the diagnostic row.
+ * @returns the branch record.
+ */
+function branchOf(row: DiagnosticRow): UnreadableBranch {
+  return {
+    sessionId: row.id,
+    reason: row.reason,
+    ...(row.path === undefined ? {} : { path: row.path }),
+  }
+}
+
+/**
+ * Keep one record per session and reason.
+ * @param branches - branches collected from the swarm and the current read.
+ * @returns distinct branches.
+ */
+function dedupeBranches(branches: readonly UnreadableBranch[]): UnreadableBranch[] {
+  const seen = new Set<string>()
+  const result: UnreadableBranch[] = []
+  for (const branch of branches) {
+    const key = `${branch.sessionId}:${branch.reason}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(branch)
+  }
+  return result
+}
+
+/**
+ * Read a row's member name. Only named modes carry one; historical entries and
+ * the one-shot mode do not.
+ * @param row - a child row of the catalog.
+ * @returns its name, or undefined when the row has none.
+ */
+export function rowName(row: SubagentDescendantListEntry): string | undefined {
+  if (row.kind !== 'child') return undefined
+  if (!('name' in row)) return undefined
+  return typeof row.name === 'string' && row.name !== '' ? row.name : undefined
+}
+
+/**
+ * Interpret a catalog label as a swarm role. Only children this plugin labelled
+ * are swarm members; a conversation's plain `subagent` children must not join.
+ * @param label - the row's durable creation label.
+ * @returns the role, or undefined when the label is not one of them.
+ */
+function swarmRole(label: string | undefined): MemberRole | undefined {
+  return label === 'worker' || label === 'verifier' || label === 'monitor' ? label : undefined
+}
+
+/**
+ * Bound one failure reason for a tool result.
+ * @param text - the reason.
+ * @returns at most 160 characters.
+ */
+function short(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length <= 160 ? flat : `${flat.slice(0, 159)}…`
+}
+
+/**
+ * The error a tool call reports from a removed member's session.
+ * @param name - the member name.
+ * @returns the error to throw.
+ */
+function removedError(name: string): Error {
+  return new Error(
+    `@${name} was removed from the swarm: it can no longer use swarm tools, mentions of it fail, and its name stays `
+    + 'taken. If the removal could not confirm the stop, its session may still be running.',
+  )
+}
+
+/**
+ * The error a tool call reports after its swarm was stopped.
+ * @returns the error to throw.
+ */
+function stoppedError(): Error {
+  return new Error('this conversation\'s swarm is stopped; start one with `/swarm <task>`')
 }

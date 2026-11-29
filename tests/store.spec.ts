@@ -18,6 +18,29 @@ describe('SwarmStore', () => {
     expect(swarm.nextSeq).toBe(4)
   })
 
+  it('counts what the limit dropped and reports the held window', () => {
+    const store = new SwarmStore({ boardLimit: 2, now: () => 1 })
+    const swarm = store.create({ title: 't', task: 'task', coordinatorId: 'c', provider: 'spawn' })
+    expect(store.span(swarm)).toEqual({ first: 0, last: 0, written: 0, dropped: 0 })
+    store.append(swarm, { from: 'lead', to: [], text: 'one', time: 1 })
+    store.append(swarm, { from: 'lead', to: [], text: 'two', time: 2 })
+    store.append(swarm, { from: 'lead', to: [], text: 'three', time: 3 })
+    store.append(swarm, { from: 'lead', to: [], text: 'four', time: 4 })
+    expect(store.span(swarm)).toEqual({ first: 3, last: 4, written: 4, dropped: 2 })
+  })
+
+  it('records delivery on the stored post', () => {
+    const store = new SwarmStore({ boardLimit: 10, now: () => 1 })
+    const swarm = store.create({ title: 't', task: 'task', coordinatorId: 'c', provider: 'spawn' })
+    const post = store.append(swarm, { from: 'lead', to: ['parser'], text: 'hi', time: 1 })
+    expect(post.delivery).toEqual([])
+    const stored = store.setDelivery(swarm, post, [
+      { name: 'parser', sessionId: 'child-1', outcome: 'failed', code: 'UNAUTHORIZED', reason: 'no live owner' },
+    ])
+    expect(swarm.posts[0]).toBe(stored)
+    expect(stored.delivery).toHaveLength(1)
+  })
+
   it('finds a swarm by coordinator and by member session', () => {
     const store = new SwarmStore({ boardLimit: 10, now: () => 1 })
     const swarm = store.create({ title: 't', task: 'task', coordinatorId: 'coordinator', provider: 'spawn' })
@@ -25,6 +48,16 @@ describe('SwarmStore', () => {
     expect(store.for('coordinator')).toBe(swarm)
     expect(store.for('child-1')).toBe(swarm)
     expect(store.for('stranger')).toBeUndefined()
+  })
+
+  it('stops resolving a session once its member is killed', () => {
+    const store = new SwarmStore({ boardLimit: 10, now: () => 1 })
+    const swarm = store.create({ title: 't', task: 'task', coordinatorId: 'coordinator', provider: 'spawn' })
+    store.addMember(swarm, member('parser', 'child-1'))
+    expect(store.killMember(swarm, 'parser')?.state).toBe('killed')
+    expect(store.for('child-1')).toBeUndefined()
+    expect(swarm.members.get('parser')?.state).toBe('killed')
+    expect(store.killMember(swarm, 'ghost')).toBeUndefined()
   })
 
   it('reports the clock it owns', () => {

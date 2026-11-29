@@ -21,6 +21,8 @@ export interface ResolvedConfig {
   readonly maxTaskChars: number
   /** Longest single board post accepted. */
   readonly maxPostChars: number
+  /** Longest `swarm_read` page accepted, so one read cannot return the whole board. */
+  readonly maxReadChars: number
   /** Agent preset every member starts from, when the provider supports presets. */
   readonly agentPreset?: string
   /** Model every member starts on, when the provider supports route selection. */
@@ -39,6 +41,7 @@ const KEYS = [
   'maxBriefChars',
   'maxTaskChars',
   'maxPostChars',
+  'maxReadChars',
   'agentPreset',
   'childModel',
   'childReasoningEffort',
@@ -49,7 +52,8 @@ const KEYS = [
  * Validate a composition's raw `config` object and apply the documented defaults.
  * @param raw - the row's configuration, as the Loader parsed it.
  * @returns the resolved configuration.
- * @throws when a value has the wrong type, is out of range, or names an unknown key.
+ * @throws when a value has the wrong type, is out of range, names an unknown
+ * key, or makes one post unable to fit one board read.
  */
 export function resolveConfig(raw: unknown): ResolvedConfig {
   const input = readMapping(raw)
@@ -57,13 +61,24 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   const childModel = optionalText(input.childModel, 'childModel')
   const childReasoningEffort = optionalText(input.childReasoningEffort, 'childReasoningEffort')
   const childMaxTokens = optionalInteger(input.childMaxTokens, 'childMaxTokens')
+  const maxReadChars = integer(input.maxReadChars, 'maxReadChars', 48000, 4000, 200000)
+  const maxPostChars = integer(input.maxPostChars, 'maxPostChars', 4000, 200, 8000)
+  // One accepted post must be readable, so the read budget cannot be the
+  // smaller of the two: a load would otherwise accept posts no read may return.
+  if (maxPostChars > maxReadChars) {
+    throw invalid(
+      `maxPostChars (${maxPostChars}) must not exceed maxReadChars (${maxReadChars}); `
+      + 'one accepted post has to fit one board read',
+    )
+  }
   return {
     provider: text(input.provider, 'provider') ?? 'spawn',
     maxMembers: integer(input.maxMembers, 'maxMembers', 8, 1, 32),
     boardLimit: integer(input.boardLimit, 'boardLimit', 200, 20, 2000),
     maxBriefChars: integer(input.maxBriefChars, 'maxBriefChars', 8000, 200, 20000),
     maxTaskChars: integer(input.maxTaskChars, 'maxTaskChars', 8000, 200, 20000),
-    maxPostChars: integer(input.maxPostChars, 'maxPostChars', 4000, 200, 8000),
+    maxPostChars,
+    maxReadChars,
     ...(agentPreset === undefined ? {} : { agentPreset }),
     ...(childModel === undefined ? {} : { childModel }),
     ...(childReasoningEffort === undefined ? {} : { childReasoningEffort }),

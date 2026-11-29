@@ -22,18 +22,21 @@ describe('extractMentions', () => {
 })
 
 describe('memberNameProblem', () => {
-  it('accepts lowercase identifiers', () => {
+  it('accepts lowercase hyphenated names up to the runtime limit', () => {
     expect(memberNameProblem('api-tests')).toBeUndefined()
-    expect(memberNameProblem('parser_2')).toBeUndefined()
+    expect(memberNameProblem('a')).toBeUndefined()
+    expect(memberNameProblem(`a${'b'.repeat(31)}`)).toBeUndefined()
   })
 
-  it('rejects reserved, uppercase, and malformed names', () => {
+  it('rejects reserved, uppercase, underscore, and over-long names', () => {
     expect(memberNameProblem('lead')).toMatch(/reserved/)
+    expect(memberNameProblem('swarm')).toMatch(/reserved/)
     expect(memberNameProblem('all')).toMatch(/reserved/)
-    expect(memberNameProblem('Parser')).toMatch(/lowercase/)
-    expect(memberNameProblem('9parser')).toMatch(/lowercase|cannot|must/)
+    expect(memberNameProblem('Parser')).toMatch(/lowercase letters, digits or "-"/)
+    expect(memberNameProblem('api_tests')).toMatch(/lowercase letters, digits or "-"/)
+    expect(memberNameProblem('9parser')).toMatch(/lowercase letters, digits or "-"/)
     expect(memberNameProblem('')).toMatch(/empty/)
-    expect(memberNameProblem('a'.repeat(25))).toMatch(/24/)
+    expect(memberNameProblem(`a${'b'.repeat(32)}`)).toMatch(/32 characters/)
   })
 })
 

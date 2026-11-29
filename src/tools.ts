@@ -12,26 +12,40 @@ import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.ts'
-import { COORDINATOR_NAME, memberNameProblem, resolveRecipients } from './mentions.ts'
 import {
-  clip,
+  COORDINATOR_NAME,
+  memberNameProblem,
+  RESERVED_NAMES,
+  resolveRecipients,
+  type RecipientResolution,
+} from './mentions.ts'
+import {
+  boardHeader,
+  boundReason,
   formatBoard,
   formatPost,
   formatStatus,
   memberBrief,
+  summarizeDelivery,
+  type BoardPage,
 } from './prompt.ts'
 import {
   asSessionId,
+  errorCode,
   errorText,
   liveMembers,
   logWarn,
   memberActivity,
+  providerProblem,
   requireAgent,
   requireCoordinator,
   requireMemberSwarm,
+  rowName,
+  stopMember,
+  type StopOutcome,
   type SwarmRuntime,
 } from './runtime.ts'
-import type { BoardPost, MemberRole, Swarm, SwarmMember } from './types.ts'
+import type { BoardPost, DeliveryOutcome, MemberRole, Swarm } from './types.ts'
 
 /** The text-only result definition every swarm tool shares. */
 const textOutput: ToolDefinition['output'] = {
@@ -74,7 +88,7 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       properties: {
         name: {
           type: 'string',
-          description: 'Board name, used by @mentions: lowercase, starts with a letter, then letters, digits, "-" or "_", at most 24 characters. `lead`, `all`, and the group names are reserved.',
+          description: `Board name, used by @mentions: 1-32 characters of lowercase letters, digits or "-", starting with a letter (a name is lowercased before it is checked). Reserved: ${RESERVED_NAMES.join(', ')}.`,
         },
         role: {
           type: 'string',
@@ -94,19 +108,23 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
     output: textOutput,
     async execute(args, exec) {
       const agent = requireAgent(exec)
-      const swarm = requireCoordinator(runtime, agent)
+      const swarm = await requireCoordinator(runtime, agent)
       const input = asRecord(args)
       const name = requiredName(input.name)
       const role = roleOf(input.role)
       const brief = requiredText(input.brief, 'brief', runtime.config.maxBriefChars)
       const model = optionalText(input.model, 'model', 200)
 
+      const providerIssue = providerProblem(runtime, swarm.provider)
+      if (providerIssue !== undefined) throw new Error(`cannot add a member: ${providerIssue}`)
+
       if (swarm.members.has(name)) {
         throw new Error(`@${name} is already a member of this swarm; pick another name`)
       }
       if ((await takenNames(runtime, swarm)).has(name)) {
         throw new Error(
-          `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here; pick another name`,
+          `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here. `
+          + 'That catalog is append-only, so removing a member never frees its name; use a different name.',
         )
       }
       const live = liveMembers(swarm)
@@ -134,19 +152,20 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
             title: swarm.title,
             task: swarm.task,
             brief,
+            roster: live.map(member => ({ name: member.name, role: member.role })),
           }),
         }],
         ...(agentOptions === undefined ? {} : { agentOptions }),
         ...(runtime.config.agentPreset === undefined ? {} : { agentPreset: runtime.config.agentPreset }),
       })
 
-      const member: SwarmMember = {
+      const member = {
         name,
         role,
         sessionId: activation.childId,
         brief,
         createdAt: runtime.store.now(),
-        state: 'running',
+        state: 'running' as const,
         run: activation,
       }
       runtime.store.addMember(swarm, member)
@@ -191,7 +210,7 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
     description:
       'Post one message to the shared board. Every member named in `to` or mentioned as `@name` in the text is woken with '
       + 'the post; `@all` reaches the coordinator and every live member. A post without recipients stays on the board for '
-      + '`swarm_read` and wakes nobody.',
+      + '`swarm_read` and wakes nobody. The result reports which recipients accepted the post and which did not.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -211,7 +230,7 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
     output: textOutput,
     async execute(args, exec) {
       const agent = requireAgent(exec)
-      const { swarm, name: from } = requireMemberSwarm(runtime, agent)
+      const { swarm, name: from } = await requireMemberSwarm(runtime, agent)
       const input = asRecord(args)
       const text = requiredText(input.text, 'text', runtime.config.maxPostChars)
       const explicit = optionalStringList(input.to, 'to')
@@ -228,7 +247,7 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
         time: runtime.store.now(),
       })
       const delivery = await deliver(runtime, swarm, post, agent, exec.signal)
-      return describeDelivery(post, delivery, resolution)
+      return describeDelivery(runtime.store.setDelivery(swarm, post, delivery), resolution)
     },
   }
 }
@@ -243,7 +262,8 @@ function readTool(runtime: SwarmRuntime): ToolDefinition {
     name: 'swarm_read',
     description:
       'Read the shared board. Returns the newest posts this swarm still holds, oldest first, filtered by sequence, '
-      + 'sender, or recipient.',
+      + 'sender, or recipient. The header reports the window the board holds and what the board limit dropped; the page '
+      + 'is bounded by the configured read budget as well as `limit`.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -263,19 +283,31 @@ function readTool(runtime: SwarmRuntime): ToolDefinition {
       },
     },
     output: textOutput,
-    execute(args, exec) {
-      const { swarm } = requireMemberSwarm(runtime, requireAgent(exec))
+    async execute(args, exec) {
+      const { swarm } = await requireMemberSwarm(runtime, requireAgent(exec))
       const input = asRecord(args)
       const since = optionalInteger(input.since, 'since') ?? 0
       const limit = Math.min(optionalInteger(input.limit, 'limit') ?? 40, 100)
       const mentioning = optionalText(input.mentioning, 'mentioning', 64)?.replace(/^@/, '')
-      const selected = swarm.posts.filter((post) => {
+      const matching = swarm.posts.filter((post) => {
         if (post.seq <= since) return false
         if (mentioning === undefined) return true
         return post.from === mentioning || post.to.includes(mentioning)
-      }).slice(-limit)
-      const total = swarm.posts[swarm.posts.length - 1]?.seq ?? 0
-      return Promise.resolve(formatBoard(selected, { total, oldestSeq: since + 1 }))
+      })
+      const span = runtime.store.span(swarm)
+      const page = {
+        written: span.written,
+        heldFirst: span.first,
+        heldLast: span.last,
+        dropped: span.dropped,
+        afterSeq: since,
+        maxChars: runtime.config.maxPostChars,
+      }
+      const fitted = fitPage(matching.slice(-limit), {
+        page,
+        maxReadChars: runtime.config.maxReadChars,
+      })
+      return formatBoard(fitted.posts, { ...page, budgetTrimmed: fitted.budgetTrimmed })
     },
   }
 }
@@ -289,7 +321,8 @@ function statusTool(runtime: SwarmRuntime): ToolDefinition {
   return {
     name: 'swarm_status',
     description:
-      'Show the current swarm: its title and task, every member with role and activity, and the newest board post.',
+      'Show the current swarm: its title and task, every member with role and activity, any catalog branch that could '
+      + 'not be read, and the newest board post.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -297,10 +330,9 @@ function statusTool(runtime: SwarmRuntime): ToolDefinition {
     },
     output: textOutput,
     async execute(args, exec) {
-      const { swarm } = requireMemberSwarm(runtime, requireAgent(exec))
+      const { swarm } = await requireMemberSwarm(runtime, requireAgent(exec))
       void args
-      const activity = await memberActivity(runtime, swarm)
-      return formatStatus(swarm, activity)
+      return formatStatus(swarm, await memberActivity(runtime, swarm))
     },
   }
 }
@@ -314,8 +346,9 @@ function removeTool(runtime: SwarmRuntime): ToolDefinition {
   return {
     name: 'swarm_kill_member',
     description:
-      'Remove a member from the swarm permanently: its session is stopped and later mentions of it fail. Only the '
-      + 'coordinator may remove members. Remove a member only after it has landed its work.',
+      'Remove a member from the swarm permanently: its cancel signal is issued and its activation is released when that '
+      + 'succeeds, and later mentions of it fail. The result reports each step, so a session that did not stop is never '
+      + 'reported as stopped. Only the coordinator may remove members. Remove a member only after it has landed its work.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -334,25 +367,17 @@ function removeTool(runtime: SwarmRuntime): ToolDefinition {
     output: textOutput,
     async execute(args, exec) {
       const agent = requireAgent(exec)
-      const swarm = requireCoordinator(runtime, agent)
+      const swarm = await requireCoordinator(runtime, agent)
       const input = asRecord(args)
       const name = requiredName(input.name)
       const reason = optionalText(input.reason, 'reason', 200)
       const member = swarm.members.get(name)
       if (member === undefined) throw new Error(`@${name} is not a member of this swarm`)
-      if (member.state === 'killed') return `@${name} was already removed.`
+      if (member.state === 'killed') {
+        return `@${name} was already removed. Its name stays taken in the subagent catalog; use a different name for replacement work.`
+      }
 
-      member.state = 'killed'
-      try {
-        runtime.ctx.subagents.interrupt(asSessionId(member.sessionId), { kind: 'ancestor', agent })
-      } catch (error) {
-        logWarn(runtime, `could not interrupt @${name}`, error)
-      }
-      try {
-        await member.run?.dispose()
-      } catch (error) {
-        logWarn(runtime, `could not dispose @${name}`, error)
-      }
+      const outcome = await stopMember(runtime, swarm, member, agent)
       runtime.store.append(swarm, {
         from: 'swarm',
         to: [],
@@ -360,15 +385,30 @@ function removeTool(runtime: SwarmRuntime): ToolDefinition {
         time: runtime.store.now(),
         notice: true,
       })
-      return `Removed @${name}. Its session is stopped and further mentions fail; add a new member for that work.`
+      return describeRemoval(outcome)
     },
   }
 }
 
-/** What one delivery attempt reached. */
-interface DeliveryReport {
-  readonly delivered: readonly string[]
-  readonly undelivered: readonly string[]
+/**
+ * Describe one removal from what each step reported.
+ * @param outcome - the steps' outcomes.
+ * @returns the tool result text.
+ */
+function describeRemoval(outcome: StopOutcome): string {
+  const before = outcome.was === 'running'
+    ? 'It was running a turn, so the cancel signal was issued.'
+    : outcome.was === 'inactive'
+      ? 'It was idle, so no turn needed cancelling.'
+      : 'Its activity could not be read, so whether a turn was running is unknown.'
+  const tail = 'It can no longer use swarm tools, mentions of it fail, and its name stays taken in the subagent catalog: use a different name for replacement work.'
+  if (outcome.interrupted && outcome.released) {
+    return `Removed @${outcome.name}. ${before} Its session is released. ${tail}`
+  }
+  if (outcome.interrupted && outcome.idleWithoutActivation) {
+    return `Removed @${outcome.name}. ${before} It has no activation left to release, and the catalog reports it idle, so it is no longer running. ${tail}`
+  }
+  return `Removed @${outcome.name} from the board, but I cannot confirm its session stopped: ${outcome.failures.join('; ')}. Its session may still be running. ${before} ${tail}`
 }
 
 /**
@@ -378,7 +418,7 @@ interface DeliveryReport {
  * @param post - the stored post.
  * @param sender - the agent that wrote it.
  * @param signal - caller cancellation, forwarded to each send.
- * @returns which recipients accepted the post and which did not.
+ * @returns one outcome per recipient, in resolution order.
  */
 async function deliver(
   runtime: SwarmRuntime,
@@ -386,55 +426,104 @@ async function deliver(
   post: BoardPost,
   sender: Parameters<SwarmRuntime['ctx']['subagents']['sendMessage']>[0],
   signal: AbortSignal,
-): Promise<DeliveryReport> {
-  const delivered: string[] = []
-  const undelivered: string[] = []
+): Promise<DeliveryOutcome[]> {
+  const outcomes: DeliveryOutcome[] = []
   for (const name of post.to) {
     if (name === post.from) continue
     const targetId = name === COORDINATOR_NAME
       ? swarm.coordinatorId
       : swarm.members.get(name)?.sessionId
     if (targetId === undefined) {
-      undelivered.push(`@${name} (no session)`)
+      outcomes.push({ name, outcome: 'failed', reason: 'no session for that name' })
       continue
     }
     try {
       await runtime.ctx.subagents.sendMessage(
         sender,
         asSessionId(targetId),
-        [{ type: 'text', text: formatPost(post) }],
+        [{ type: 'text', text: formatPost(post, runtime.config.maxPostChars) }],
         { signal },
       )
-      delivered.push(name)
+      outcomes.push({ name, sessionId: targetId, outcome: 'delivered' })
     } catch (error) {
-      undelivered.push(`@${name} (${errorText(error)})`)
+      const code = errorCode(error)
+      outcomes.push({
+        name,
+        sessionId: targetId,
+        outcome: 'failed',
+        ...(code === undefined ? {} : { code }),
+        reason: boundReason(errorText(error)),
+      })
     }
   }
-  return { delivered, undelivered }
+  return outcomes
 }
 
 /**
  * Describe one stored post for its author, including what delivery reached.
  * @param post - the stored post.
- * @param delivery - the delivery outcome.
  * @param resolution - the recipient resolution that produced the addresses.
  * @returns the tool result text.
  */
-function describeDelivery(
-  post: BoardPost,
-  delivery: DeliveryReport,
-  resolution: ReturnType<typeof resolveRecipients>,
-): string {
+function describeDelivery(post: BoardPost, resolution: RecipientResolution): string {
+  const { delivered, failed } = summarizeDelivery(post.delivery)
   const parts = [`Posted #${post.seq}.`]
-  if (delivery.delivered.length > 0) {
-    parts.push(`Delivered to ${delivery.delivered.map(name => `@${name}`).join(', ')}.`)
+  if (delivered.length > 0) {
+    parts.push(`Delivered to ${delivered.map(name => `@${name}`).join(', ')}.`)
   } else if (post.to.length === 0) {
     parts.push('No recipients: the post stays on the board for `swarm_read`.')
+  } else if (failed.length === 0) {
+    parts.push('No member was woken: the post addressed only its sender.')
   }
-  if (delivery.undelivered.length > 0) parts.push(`Not delivered: ${delivery.undelivered.join(', ')}.`)
+  if (failed.length > 0) {
+    parts.push(
+      `Not delivered: ${failed.map(entry => `${entry.names.map(name => `@${name}`).join(', ')} (${entry.reason})`).join('; ')}.`,
+    )
+  }
   if (resolution.unknown.length > 0) parts.push(`No member named ${resolution.unknown.map(name => `@${name}`).join(', ')}.`)
-  if (resolution.killed.length > 0) parts.push(`Removed and unreachable: ${resolution.killed.map(name => `@${name}`).join(', ')}.`)
+  if (resolution.killed.length > 0) {
+    parts.push(`Already removed, so mentions of ${resolution.killed.map(name => `@${name}`).join(', ')} fail.`)
+  }
   return parts.join(' ')
+}
+
+/**
+ * Keep the newest posts that fit one read.
+ *
+ * `limit` alone cannot bound a result: a page of maximum-length posts would
+ * return the whole board, and a post's rendered delivery note is part of what
+ * the caller receives. The budget therefore counts the exact rendered lines
+ * plus the header, is spent newest first, and always keeps at least one post so
+ * a single oversized post is still readable.
+ * @param posts - the selected posts, oldest first.
+ * @param input - the page the header describes and the configured read budget.
+ * @returns the kept posts, oldest first, and whether the budget cut the page.
+ */
+function fitPage(
+  posts: readonly BoardPost[],
+  input: {
+    readonly page: Omit<BoardPage, 'budgetTrimmed'>
+    readonly maxReadChars: number
+  },
+): { readonly posts: BoardPost[]; readonly budgetTrimmed: boolean } {
+  if (posts.length === 0) return { posts: [], budgetTrimmed: false }
+  // Line lengths include the trailing newline; the header is measured with the
+  // trim flag on, so the check never undercounts the final result.
+  const lines = posts.map(post => formatPost(post, input.page.maxChars).length + 1)
+  const suffix = new Array<number>(posts.length + 1).fill(0)
+  for (let index = posts.length - 1; index >= 0; index -= 1) {
+    suffix[index] = (suffix[index + 1] ?? 0) + (lines[index] ?? 0)
+  }
+  let keep = posts.length
+  const fits = (count: number): boolean => boardHeader(count, { ...input.page, budgetTrimmed: true }).length
+    + (suffix[posts.length - count] ?? 0) <= input.maxReadChars
+  while (keep > 1 && !fits(keep)) keep -= 1
+  return {
+    posts: posts.slice(posts.length - keep),
+    // The single kept post can still exceed the budget on its own (framing and
+    // a delivery note), and that page still has to say the budget was reached.
+    budgetTrimmed: keep < posts.length || !fits(keep),
+  }
 }
 
 /**
@@ -456,24 +545,25 @@ function capacityOf(
 }
 
 /**
- * Names already carried by subagents under this coordinator.
+ * Names already carried by the coordinator's direct children.
  *
  * A child outlives this plugin's membership index, so a name an earlier swarm
- * of the same conversation used stays reserved in the subagent runtime even
- * after the swarm closed. Checking the catalog turns that collision into one
- * actionable message instead of the runtime's start failure.
+ * of the same conversation used stays reserved in the subagent catalog even
+ * after the swarm closed. The catalog is append-only, so a removed name is
+ * never freed. Only direct children count: the runtime scopes name uniqueness
+ * per creator, so a grandchild's name does not collide with a member's.
  * @param runtime - services, store, and configuration.
  * @param swarm - the swarm the new member joins.
- * @returns the leaf names of every named child under the coordinator.
+ * @returns the names held by the coordinator's direct children.
  */
 async function takenNames(runtime: SwarmRuntime, swarm: Swarm): Promise<ReadonlySet<string>> {
   const names = new Set<string>()
   try {
     const rows = await runtime.ctx.subagents.listDescendants(asSessionId(swarm.coordinatorId))
     for (const row of rows) {
-      if (row.kind !== 'child' || row.path === undefined) continue
-      const leaf = row.path.split('/').pop()
-      if (leaf !== undefined && leaf !== '') names.add(leaf)
+      if (row.kind !== 'child' || row.depth !== 1) continue
+      const name = rowName(row)
+      if (name !== undefined) names.add(name)
     }
   } catch (error) {
     logWarn(runtime, 'could not read subagent names', error)
@@ -590,6 +680,3 @@ function roleOf(value: unknown): MemberRole {
   if (value === 'worker' || value === 'verifier' || value === 'monitor') return value
   throw new Error('role must be worker, verifier, or monitor')
 }
-
-/** Re-exported for the command module, which renders the same views. */
-export { clip }

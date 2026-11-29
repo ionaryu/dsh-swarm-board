@@ -21,6 +21,12 @@ function host(options: { withCommands?: boolean } = {}): { ctx: Context; wiring:
     rootOf: () => ({ id: 'session-lead' }),
     listDescendants: async () => [],
     capacityOf: () => ({ running: 0, limit: 8 }),
+    getProvider: (name: string) => ({
+      name,
+      capabilities: {},
+      inheritsParentContext: false,
+      prepareContinuable: async () => ({}),
+    }),
   }
   const ctx = {
     tools: {

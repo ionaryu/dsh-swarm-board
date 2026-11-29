@@ -4,12 +4,13 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createSwarmCommand } from '../src/command.ts'
 import { resolveConfig } from '../src/config.ts'
 import type { SwarmRuntime } from '../src/runtime.ts'
 import { SwarmStore } from '../src/store.ts'
 import { createSwarmTools } from '../src/tools.ts'
-import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 
 interface FakeAgent {
   readonly id: string
@@ -23,120 +24,228 @@ interface Recorded {
   readonly disposed: string[]
 }
 
-/** One fake host: the services, store, and runtime the plugin sees. */
-function harness(options: { failSends?: boolean } = {}): {
-  runtime: SwarmRuntime
-  lead: FakeAgent
-  steered: unknown[]
-  record: Recorded
-  addMember(agent: FakeAgent, args: Record<string, unknown>): Promise<string>
-  tool(name: string): { execute(args: unknown, exec: unknown): Promise<unknown> }
-  command(): ReturnType<typeof createSwarmCommand>
-  childFor(name: string): FakeAgent
-} {
+/** Switches that make the fake host fail one part of its work. */
+interface FakeOptions {
+  readonly failSends?: boolean
+  /** Message a failing send reports, so a test can make it arbitrarily long. */
+  readonly sendError?: string
+  /** Harness-style code a failing send carries. */
+  readonly sendErrorCode?: string
+  readonly failInterrupt?: boolean
+  readonly failDispose?: boolean
+  /** Rows always appended to the catalog read, such as diagnostics. */
+  readonly extraRows?: readonly Record<string, unknown>[]
+  /** Provider names registered with `prepareContinuable`. */
+  readonly providers?: readonly string[]
+  /** Provider names registered without it, so they cannot take a follow-up. */
+  readonly oneShotProviders?: readonly string[]
+  /** Sessions whose tree root is not resident, as after a host restart. */
+  readonly unrecoverable?: readonly string[]
+  readonly boardLimit?: number
+  readonly config?: Record<string, unknown>
+}
+
+/** The services one fake host provides, shared across a simulated reload. */
+interface Services {
+  readonly rootId: string
+  readonly subagents: Record<string, unknown>
+  readonly record: Recorded
+  sessionOf(name: string): string
+  /** Make a registered provider stop offering continuation. */
+  dropContinuation(name: string): void
+  /** Make every catalog read wait until {@link releaseCatalog}. */
+  holdCatalog(): void
+  /** Let held catalog reads continue. */
+  releaseCatalog(): void
+}
+
+/** Distinct tree roots, so one test's stop never covers another test's recovery. */
+let hostSeq = 0
+
+/**
+ * Build the fake subagent service and its catalog.
+ * @param options - failure switches and registered providers.
+ * @returns the service, what it recorded, and the catalog it exposes.
+ */
+function createServices(options: FakeOptions = {}): Services {
+  const host = ++hostSeq
+  const rootId = `lead-${host}`
   const record: Recorded = { activations: [], sends: [], interrupts: [], disposed: [] }
   const activity = new Map<string, 'running' | 'inactive'>()
-  const memberSessions = new Set<string>()
-  const nameById = new Map<string, string>()
+  const rows: Array<Record<string, unknown>> = []
+  const providers = new Set(options.providers ?? ['spawn', 'fork'])
+  const oneShot = new Set(options.oneShotProviders ?? [])
   let nextChild = 1
+  let gate: Promise<void> | undefined
+  let openGate: (() => void) | undefined
+
+  const sessionOf = (name: string): string => {
+    const row = rows.find(entry => entry.name === name)
+    if (row === undefined) throw new Error(`no catalog entry named ${name}`)
+    return String(row.id)
+  }
+
   const subagents = {
     async startActivation(spec: Record<string, unknown>): Promise<SubagentActivation> {
       record.activations.push(spec)
-      const childId = `child-${nextChild++}`
-      activity.set(childId, 'running')
-      memberSessions.add(childId)
+      // Session ids are unique per host, so one test's removed session cannot
+      // collide with another test's member in this process.
+      const childId = `child-${host}-${nextChild++}`
       const name = String(spec.name)
-      nameById.set(childId, name)
+      activity.set(childId, 'running')
+      rows.push({
+        kind: 'child',
+        id: childId,
+        hasChildren: false,
+        parentId: rootId,
+        depth: 1,
+        path: `lead/${name}`,
+        mode: 'continuable',
+        label: String(spec.label),
+        name,
+      })
       const activation = {
         childId,
         name,
         result: Promise.resolve({ output: [], stopReason: 'completed' }),
         async dispose(): Promise<void> {
+          if (options.failDispose === true) throw new Error('teardown refused')
           record.disposed.push(name)
         },
       }
       return activation as unknown as SubagentActivation
     },
     async sendMessage(_sender: unknown, target: string, content: Array<{ text: string }>): Promise<unknown> {
-      if (options.failSends === true) throw new Error('delivery refused')
+      if (options.failSends === true) {
+        throw Object.assign(
+          new Error(options.sendError ?? 'delivery refused'),
+          options.sendErrorCode === undefined ? {} : { code: options.sendErrorCode },
+        )
+      }
       record.sends.push({ target, text: content[0]?.text ?? '' })
       return { ok: true }
     },
     interrupt(target: string): void {
+      if (options.failInterrupt === true) throw new Error('interrupt refused')
       record.interrupts.push(target)
+      // An admitted interrupt leaves the target idle, which is what a stop
+      // attempt can read back afterwards.
+      activity.set(target, 'inactive')
     },
-    rootOf(): { id: string } {
-      return { id: 'session-lead' }
+    rootOf(agent: { id: string }): { id: string } {
+      if (options.unrecoverable?.includes(agent.id) === true) {
+        throw new Error('agent has no active runtime owner')
+      }
+      return { id: rootId }
     },
-    namesOf(agent: { id: string }): { self: string; parent: string } {
-      if (!memberSessions.has(agent.id)) throw new Error('no catalog entry for this session')
-      return { self: 'lead/parser', parent: 'lead' }
+    getProvider(name: string): Record<string, unknown> | undefined {
+      if (oneShot.has(name)) return { name, capabilities: {}, inheritsParentContext: false }
+      if (!providers.has(name)) return undefined
+      return { name, capabilities: {}, inheritsParentContext: false, prepareContinuable: async () => ({}) }
     },
     async listDescendants(): Promise<Array<Record<string, unknown>>> {
-      return [...activity].map(([id, state]) => ({
-        kind: 'child',
-        id,
-        activity: state,
-        hasChildren: false,
-        parentId: 'session-lead',
-        depth: 1,
-        path: `lead/${nameById.get(id) ?? id}`,
-      }))
+      const waiting = gate
+      if (waiting !== undefined) await waiting
+      return [
+        ...rows.map(row => ({ ...row, activity: activity.get(String(row.id)) ?? 'inactive' })),
+        ...(options.extraRows ?? []),
+      ]
     },
     capacityOf(): { running: number; limit: number } {
       return { running: 0, limit: 8 }
     },
   }
+  return {
+    rootId,
+    subagents,
+    record,
+    sessionOf,
+    dropContinuation(name: string): void {
+      oneShot.add(name)
+    },
+    holdCatalog(): void {
+      gate = new Promise<void>((resolve) => { openGate = resolve })
+    },
+    releaseCatalog(): void {
+      const resolve = openGate
+      gate = undefined
+      openGate = undefined
+      resolve?.()
+    },
+  }
+}
+
+/** One built host: the services, store, and runtime the plugin sees. */
+function build(services: Services, options: FakeOptions) {
   const ctx = {
     tools: { register: () => () => {} },
-    subagents,
+    subagents: services.subagents,
     logger: { warn: () => {} },
   }
   const runtime: SwarmRuntime = {
     ctx: ctx as unknown as Context,
-    store: new SwarmStore({ boardLimit: 50, now: () => 1_000 }),
-    config: resolveConfig({}),
+    store: new SwarmStore({ boardLimit: options.boardLimit ?? 50, now: () => 1_000 }),
+    config: resolveConfig(options.config ?? {}),
   }
   const steered: unknown[] = []
-  const lead: FakeAgent = { id: 'session-lead', steer: (message) => { steered.push(message) } }
+  const lead: FakeAgent = { id: services.rootId, steer: (message) => { steered.push(message) } }
   const tools = createSwarmTools(runtime)
-  const tool = (name: string) => {
+  const def = (name: string): ToolDefinition => {
     const found = tools.find(candidate => candidate.name === name)
     if (found === undefined) throw new Error(`missing tool ${name}`)
+    return found
+  }
+  const tool = (name: string) => {
+    const found = def(name)
     return { execute: (args: unknown, exec: unknown) => found.execute(args, exec as never) }
   }
   const exec = (agent: FakeAgent) => ({ agent: agent as never, signal: new AbortController().signal })
-  const childFor = (name: string): FakeAgent => {
-    const swarm = runtime.store.forCoordinator('session-lead')
-    const member = swarm?.members.get(name)
-    if (member === undefined) throw new Error(`no member ${name}`)
-    return { id: member.sessionId, steer: () => {} }
-  }
+  const agentOf = (name: string): FakeAgent => ({ id: services.sessionOf(name), steer: () => {} })
+  const command = createSwarmCommand(runtime)
   return {
     runtime,
     lead,
     steered,
-    record,
-    childFor,
+    record: services.record,
     tool,
-    command: () => createSwarmCommand(runtime),
-    addMember: async (agent, args) => String(await tool('swarm_add_member').execute(args, exec(agent))),
+    def,
+    services,
+    agentOf,
+    childFor: agentOf,
+    command: () => command,
+    run: (rawInput: string) => command.handler({
+      commandId: 'c1' as never,
+      agent: lead as never,
+      rawInput,
+      attachments: [],
+      signal: new AbortController().signal,
+    }),
+    post: (agent: FakeAgent, args: Record<string, unknown>) => tool('swarm_post').execute(args, exec(agent)),
+    read: (agent: FakeAgent, args: Record<string, unknown>) => tool('swarm_read').execute(args, exec(agent)),
+    status: (agent: FakeAgent) => tool('swarm_status').execute({}, exec(agent)),
+    kill: (args: Record<string, unknown>) => tool('swarm_kill_member').execute(args, exec(lead)),
+    addMember: async (agent: FakeAgent, args: Record<string, unknown>) => String(await tool('swarm_add_member').execute(args, exec(agent))),
   }
+}
+
+/**
+ * One fake host plus a way to simulate a plugin reload over the same services.
+ * @param options - failure switches and registered providers.
+ * @returns the host and a `reload()` that keeps only the durable catalog.
+ */
+function harness(options: FakeOptions = {}) {
+  const services = createServices(options)
+  const built = build(services, options)
+  return { ...built, services, reload: () => build(services, options) }
 }
 
 describe('/swarm command', () => {
   it('starts a swarm and submits the coordinator instructions', async () => {
     const h = harness()
-    const result = await h.command().handler({
-      commandId: 'c1' as never,
-      agent: h.lead as never,
-      rawInput: 'Add tests for the parser and the formatter',
-      attachments: [],
-      signal: new AbortController().signal,
-    })
+    const result = await h.run('Add tests for the parser and the formatter')
     expect(result.kind).toBe('success')
     expect(result.text).toContain('Swarm "Add tests for the parser and the formatter" started')
-    expect(h.runtime.store.forCoordinator('session-lead')?.title).toBe('Add tests for the parser and the formatter')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.title).toBe('Add tests for the parser and the formatter')
     const brief = (h.steered[0] as { content: Array<{ text: string }> }).content[0]?.text ?? ''
     expect(brief).toContain('you are its coordinator')
     expect(brief).toContain('swarm_add_member')
@@ -144,42 +253,57 @@ describe('/swarm command', () => {
 
   it('refuses a second swarm while one is running', async () => {
     const h = harness()
-    const handler = h.command().handler
-    await handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'first', attachments: [], signal: new AbortController().signal })
-    const second = await handler({ commandId: 'c2' as never, agent: h.lead as never, rawInput: 'second', attachments: [], signal: new AbortController().signal })
+    await h.run('first')
+    const second = await h.run('second')
     expect(second.kind).toBe('error')
     expect(second.text).toContain('still running')
   })
 
   it('reports usage with no task and status afterwards', async () => {
     const h = harness()
-    const handler = h.command().handler
-    const usage = await handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: '', attachments: [], signal: new AbortController().signal })
+    const usage = await h.run('')
     expect(usage.text).toContain('/swarm <task>')
-    await handler({ commandId: 'c2' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser' })
-    const status = await handler({ commandId: 'c3' as never, agent: h.lead as never, rawInput: 'status', attachments: [], signal: new AbortController().signal })
+    const status = await h.run('status')
     expect(status.text).toContain('Swarm "do work"')
     expect(status.text).toContain('@parser (worker) — running')
   })
 
   it('stops every member and closes the swarm', async () => {
     const h = harness()
-    const handler = h.command().handler
-    await handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser' })
-    const stopped = await handler({ commandId: 'c2' as never, agent: h.lead as never, rawInput: 'stop', attachments: [], signal: new AbortController().signal })
+    const stopped = await h.run('stop')
     expect(stopped.text).toContain('1 member removed')
     expect(h.record.interrupts).toHaveLength(1)
     expect(h.record.disposed).toEqual(['parser'])
-    expect(h.runtime.store.forCoordinator('session-lead')?.closed).toBe(true)
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.closed).toBe(true)
+  })
+
+  it('fails fast when the configured provider is not registered', async () => {
+    const h = harness({ config: { provider: 'spwan' } })
+    const result = await h.run('do work')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('"spwan"')
+    expect(result.text).toContain('providers are configured in the profile')
+    expect(h.runtime.store.forCoordinator(h.lead.id)).toBeUndefined()
+  })
+
+  it('refuses a provider whose children cannot take a follow-up message', async () => {
+    const h = harness({ config: { provider: 'acp' }, oneShotProviders: ['acp'] })
+    const result = await h.run('do work')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('"acp"')
+    expect(result.text).toContain('NOT_CONTINUABLE')
+    expect(result.text).toContain('does not accept follow-up input')
   })
 })
 
 describe('swarm_add_member', () => {
   it('starts one named member with its brief and records it', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     const text = await h.addMember(h.lead, { name: '@Parser', role: 'verifier', brief: 'Check the diff' })
     expect(text).toContain('Started @parser as verifier')
     const spec = h.record.activations[0]
@@ -187,45 +311,108 @@ describe('swarm_add_member', () => {
     expect(spec?.label).toBe('verifier')
     expect(spec?.delivery).toBe('parent')
     expect((spec?.prompt as Array<{ text: string }>)[0]?.text).toContain('Check the diff')
-    expect(h.runtime.store.forCoordinator('session-lead')?.members.get('parser')?.role).toBe('verifier')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.members.get('parser')?.role).toBe('verifier')
   })
 
   it('rejects a duplicate name, a reserved name, and a missing swarm', async () => {
     const h = harness()
     await expect(h.addMember(h.lead, { name: 'parser', brief: 'x' })).rejects.toThrow(/no active swarm/)
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     await expect(h.addMember(h.lead, { name: 'parser', brief: 'y' })).rejects.toThrow(/already a member/)
     await expect(h.addMember(h.lead, { name: 'lead', brief: 'x' })).rejects.toThrow(/reserved/)
     await expect(h.addMember(h.lead, { name: 'x', brief: '   ' })).rejects.toThrow(/brief/)
   })
 
+  it('applies the runtime name rule: no "_", no over-long name, no reserved notice name', async () => {
+    const h = harness()
+    await h.run('do work')
+    await expect(h.addMember(h.lead, { name: 'api_tests', brief: 'x' })).rejects.toThrow(/lowercase letters, digits or "-"/)
+    await expect(h.addMember(h.lead, { name: 'swarm', brief: 'x' })).rejects.toThrow(/reserved/)
+    await expect(h.addMember(h.lead, { name: `a${'b'.repeat(32)}`, brief: 'x' })).rejects.toThrow(/32 characters/)
+    await expect(h.addMember(h.lead, { name: 'api-tests', brief: 'x' })).resolves.toContain('Started @api-tests')
+    // The tool lowercases before checking, matching what the brief now says.
+    await expect(h.addMember(h.lead, { name: 'Checker', brief: 'x' })).resolves.toContain('Started @checker')
+  })
+
+  it('advertises the same reserved names it enforces', async () => {
+    const h = harness()
+    await h.run('do work')
+    const parameters = h.def('swarm_add_member').parameters as {
+      readonly properties?: { readonly name?: { readonly description?: string } }
+    }
+    const description = parameters.properties?.name?.description ?? ''
+    for (const reserved of ['lead', 'coordinator', 'swarm', 'user', 'human', 'everyone']) {
+      expect(description).toContain(reserved)
+    }
+    expect(description).toContain('1-32 characters')
+    expect(description).toContain('lowercased')
+    const refusal = await h.addMember(h.lead, { name: 'human', brief: 'x' }).catch((error: Error) => error.message)
+    expect(refusal).toContain('reserved by the board')
+    expect(refusal).toContain('coordinator')
+    expect(refusal).toContain('human')
+  })
+
+  it('does not let a grandchild name block a top-level member name', async () => {
+    const h = harness({
+      extraRows: [{
+        kind: 'child',
+        id: 'deep-1',
+        hasChildren: false,
+        parentId: 'child-of-lead',
+        depth: 2,
+        path: 'lead/other/parser',
+        mode: 'continuable',
+        label: 'worker',
+        name: 'parser',
+      }],
+    })
+    await h.run('do work')
+    await expect(h.addMember(h.lead, { name: 'parser', brief: 'x' })).resolves.toContain('Started @parser')
+  })
+
+  it('gives the new member the live roster and says only the coordinator changes it', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser' })
+    await h.addMember(h.lead, { name: 'checker', role: 'verifier', brief: 'Check it' })
+    const briefOf = (index: number): string =>
+      (h.record.activations[index]?.prompt as Array<{ text: string }>)[0]?.text ?? ''
+    expect(briefOf(0)).toContain('No other member existed when you were added')
+    expect(briefOf(1)).toContain('- @parser (worker)')
+    expect(briefOf(1)).toContain('Only the coordinator adds or removes members')
+  })
+
   it('marks the member waiting when it settles', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     await Promise.resolve()
     await Promise.resolve()
-    const swarm = h.runtime.store.forCoordinator('session-lead')
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
     expect(swarm?.members.get('parser')?.state).toBe('waiting')
     expect(swarm?.posts.map(post => post.text)).toContain('@parser settled (completed)')
   })
 
+  it('re-checks continuability when a member is added', async () => {
+    const h = harness()
+    await h.run('do work')
+    h.services.dropContinuation('spawn')
+    await expect(h.addMember(h.lead, { name: 'parser', brief: 'x' }))
+      .rejects.toThrow(/cannot take a follow-up message/)
+    expect(h.record.activations).toHaveLength(0)
+  })
+
   it('refuses a name an earlier swarm in the conversation already used', async () => {
     const h = harness()
-    const handler = h.command().handler
-    const run = (rawInput: string, id: string) => handler({
-      commandId: id as never,
-      agent: h.lead as never,
-      rawInput,
-      attachments: [],
-      signal: new AbortController().signal,
-    })
-    await run('first swarm', 'c1')
+    await h.run('first swarm')
     await h.addMember(h.lead, { name: 'scout', brief: 'x' })
-    await run('stop', 'c2')
-    await run('second swarm', 'c3')
-    await expect(h.addMember(h.lead, { name: 'scout', brief: 'y' })).rejects.toThrow(/already carried by a subagent/)
+    await h.run('stop')
+    await h.run('second swarm')
+    const rejected = await h.addMember(h.lead, { name: 'scout', brief: 'y' })
+      .catch((error: Error) => error.message)
+    expect(rejected).toContain('already carried by a subagent')
+    expect(rejected).toContain('never frees its name')
     await expect(h.addMember(h.lead, { name: 'scout-2', brief: 'y' })).resolves.toContain('Started @scout-2')
   })
 })
@@ -233,96 +420,448 @@ describe('swarm_add_member', () => {
 describe('swarm_post', () => {
   it('delivers a member post to the coordinator it mentions', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    const text = String(await h.tool('swarm_post').execute(
-      { text: '@lead the parser is done' },
-      { agent: h.childFor('parser') as never, signal: new AbortController().signal },
-    ))
+    const text = String(await h.post(h.childFor('parser'), { text: '@lead the parser is done' }))
     expect(text).toMatch(/Posted #\d+/)
     expect(text).toContain('Delivered to @lead')
     expect(h.record.sends).toHaveLength(1)
-    expect(h.record.sends[0]?.target).toBe('session-lead')
+    expect(h.record.sends[0]?.target).toBe(h.lead.id)
     expect(h.record.sends[0]?.text).toMatch(/^\[#\d+\] @parser → @lead: @lead the parser is done$/)
   })
 
   it('keeps a post with no recipients on the board', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
-    const text = String(await h.tool('swarm_post').execute(
-      { text: 'no mentions here' },
-      { agent: h.lead as never, signal: new AbortController().signal },
-    ))
+    await h.run('do work')
+    const text = String(await h.post(h.lead, { text: 'no mentions here' }))
     expect(text).toContain('No recipients')
+    expect(h.record.sends).toEqual([])
+  })
+
+  it('says when a post addressed only its sender', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    const text = String(await h.post(h.lead, { text: '@lead a note to myself' }))
+    expect(text).toContain('the post addressed only its sender')
     expect(h.record.sends).toEqual([])
   })
 
   it('reports unknown mentions, removed members, and refused delivery', async () => {
     const h = harness({ failSends: true })
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    const text = String(await h.tool('swarm_post').execute(
-      { text: '@parser @ghost' },
-      { agent: h.lead as never, signal: new AbortController().signal },
-    ))
+    const text = String(await h.post(h.lead, { text: '@parser @ghost' }))
     expect(text).toContain('No member named @ghost')
     expect(text).toContain('Not delivered: @parser (delivery refused)')
+  })
+
+  it('records a delivery failure on the post and shows it in a later read', async () => {
+    const h = harness({ failSends: true })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    await h.post(h.lead, { text: '@parser take this', to: ['parser'] })
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    const stored = swarm?.posts.find(post => post.text === '@parser take this')
+    expect(stored?.delivery).toHaveLength(1)
+    expect(stored?.delivery[0]).toMatchObject({ name: 'parser', outcome: 'failed', reason: 'delivery refused' })
+    expect(stored?.delivery[0]?.sessionId).toBe(h.services.sessionOf('parser'))
+    const page = String(await h.read(h.lead, {}))
+    expect(page).toContain('not delivered: @parser (delivery refused)')
+  })
+
+  it('records the harness error code of a refused delivery', async () => {
+    const h = harness({ failSends: true, sendError: 'no live owner', sendErrorCode: 'UNAUTHORIZED' })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    const text = String(await h.post(h.lead, { text: '@parser take', to: ['parser'] }))
+    expect(text).toContain('UNAUTHORIZED')
+    const stored = h.runtime.store.forCoordinator(h.lead.id)?.posts.find(post => post.text === '@parser take')
+    expect(stored?.delivery[0]).toMatchObject({ code: 'UNAUTHORIZED', outcome: 'failed' })
+    expect(String(await h.read(h.lead, {}))).toContain('(UNAUTHORIZED: no live owner)')
+  })
+
+  it('accepts and delivers an 8000-character post under one bound', async () => {
+    const h = harness({ config: { maxPostChars: 8000 } })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    const text = `${'a'.repeat(4000)}${'b'.repeat(4000)}`
+    const result = String(await h.post(h.lead, { text, to: ['parser'] }))
+    expect(result).toContain('Delivered to @parser')
+    const delivered = h.record.sends[0]?.text ?? ''
+    expect(delivered).toContain('b'.repeat(100))
+    expect(delivered).not.toContain('…')
   })
 })
 
 describe('swarm_read and swarm_status', () => {
   it('reads the board with a sequence floor and a member filter', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    await h.tool('swarm_post').execute({ text: '@parser one', to: ['parser'] }, { agent: h.lead as never, signal: new AbortController().signal })
-    await h.tool('swarm_post').execute({ text: '@lead two' }, { agent: h.childFor('parser') as never, signal: new AbortController().signal })
-    const page = String(await h.tool('swarm_read').execute({ since: 2 }, { agent: h.lead as never, signal: new AbortController().signal }))
-    expect(page).toContain('newest #4')
+    await h.post(h.lead, { text: '@parser one', to: ['parser'] })
+    await h.post(h.childFor('parser'), { text: '@lead two' })
+    const page = String(await h.read(h.lead, { since: 2 }))
+    expect(page).toContain('of #4 written')
     expect(page).not.toContain('#1]')
-    const mine = String(await h.tool('swarm_read').execute({ mentioning: 'parser' }, { agent: h.lead as never, signal: new AbortController().signal }))
+    const mine = String(await h.read(h.lead, { mentioning: 'parser' }))
     expect(mine).toContain('one')
     expect(mine).toContain('two')
   })
 
   it('shows activity from the subagent runtime', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    const status = String(await h.tool('swarm_status').execute({}, { agent: h.lead as never, signal: new AbortController().signal }))
+    const status = String(await h.status(h.lead))
     expect(status).toContain('@parser (worker) — running')
+  })
+
+  it('says a swarm has no members instead of showing an empty list', async () => {
+    const h = harness()
+    await h.run('do work')
+    const status = String(await h.status(h.lead))
+    expect(status).toContain('Members: none.')
+  })
+
+  it('reports the retained window and the posts the board limit dropped', async () => {
+    const h = harness({ boardLimit: 20 })
+    await h.run('do work')
+    for (let index = 0; index < 22; index += 1) await h.post(h.lead, { text: `note ${index}` })
+    const page = String(await h.read(h.lead, {}))
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    expect(swarm?.droppedPosts).toBe(2)
+    expect(swarm?.posts[0]?.seq).toBe(3)
+    expect(page).toContain('the board holds #3–#22 of #22 written')
+    expect(page).toContain('2 older posts dropped at boardLimit')
+    const status = String(await h.status(h.lead))
+    expect(status).toContain('#3–#22 of #22 written, 2 posts dropped at boardLimit')
+  })
+
+  it('bounds one read by the configured read budget', async () => {
+    const h = harness({ config: { maxReadChars: 4000, maxPostChars: 2000 } })
+    await h.run('do work')
+    for (let index = 0; index < 5; index += 1) await h.post(h.lead, { text: `${index}`.padEnd(1200, 'x') })
+    const page = String(await h.read(h.lead, {}))
+    expect(page).toContain('read budget reached')
+    expect(page).toContain('3 posts shown')
+    expect(page).not.toContain('[#1]')
+    expect(page).not.toContain('[#2]')
+  })
+
+  it('flags the budget when the one kept post still exceeds it', async () => {
+    const h = harness({ config: { maxPostChars: 4000, maxReadChars: 4000 } })
+    await h.run('do work')
+    await h.post(h.lead, { text: 'x'.repeat(4000) })
+    const page = String(await h.read(h.lead, {}))
+    expect(page).toContain('1 post shown (read budget reached)')
+    // The page is over budget, so the flag is what keeps the header honest.
+    expect(page.length).toBeGreaterThan(4000)
+  })
+
+  it('counts the rendered delivery note in the read budget', async () => {
+    const h = harness({
+      failSends: true,
+      sendError: 'send failed '.repeat(500),
+      config: { maxReadChars: 4000, maxPostChars: 1000 },
+    })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    for (let index = 0; index < 8; index += 1) {
+      await h.post(h.lead, { text: `${index}:${'x'.repeat(490)}`, to: ['parser'] })
+    }
+    const page = String(await h.read(h.lead, {}))
+    expect(page.length).toBeLessThanOrEqual(4000)
+    expect(page).toContain('read budget reached')
+    const stored = h.runtime.store.forCoordinator(h.lead.id)?.posts.find(post => post.text.startsWith('5:'))
+    expect((stored?.delivery[0]?.reason ?? '').length).toBeLessThanOrEqual(120)
+  })
+
+  it('lists catalog branches it could not read instead of dropping them', async () => {
+    const h = harness({
+      extraRows: [{
+        kind: 'diagnostic',
+        id: 'broken-1',
+        reason: 'corrupt',
+        parentId: 'whatever',
+        depth: 1,
+        path: 'lead/broken',
+      }],
+    })
+    await h.run('do work')
+    const status = String(await h.status(h.lead))
+    expect(status).toContain('Unreadable: @lead/broken (session broken-1) — corrupt: that branch stopped')
   })
 
   it('rejects a session outside the swarm', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await expect(
-      h.tool('swarm_post').execute({ text: 'hi' }, { agent: { id: 'stranger' } as never, signal: new AbortController().signal }),
+      h.post({ id: 'stranger', steer: () => {} }, { text: 'hi' }),
     ).rejects.toThrow(/not a member/)
+  })
+})
+
+describe('recovery after a plugin reload', () => {
+  it('recovers a member session from the subagent catalog', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'Own the parser' })
+    const second = first.reload()
+    const text = String(await second.post(second.agentOf('parser'), { text: '@lead back again' }))
+    expect(text).toContain('Posted #1')
+    expect(text).toContain('Delivered to @lead')
+    const swarm = second.runtime.store.forCoordinator(second.lead.id)
+    expect(swarm?.recovered).toBe(true)
+    expect(swarm?.members.get('parser')?.brief).toContain('after reload')
+    expect(second.record.sends.at(-1)?.target).toBe(second.lead.id)
+  })
+
+  it('recovers the coordinator and says the board history is gone', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    await first.post(first.lead, { text: '@parser start' })
+    const second = first.reload()
+    const status = await second.run('status')
+    expect(status.text).toContain('Swarm "(recovered swarm)"')
+    expect(status.text).toContain('recovered from the catalog after reload')
+    expect(status.text).toContain('Board history was not restored')
+    expect(status.text).toContain('@parser (worker) — running')
+  })
+
+  it('does not adopt a plain subagent child as a swarm member', async () => {
+    const h = harness({
+      extraRows: [
+        { kind: 'child', id: 'sub-1', hasChildren: false, parentId: 'whatever', depth: 1, path: 'lead/explore', mode: 'one-shot', label: 'explore' },
+        { kind: 'child', id: 'sub-2', hasChildren: false, parentId: 'whatever', depth: 2, path: 'lead/parser/deep', mode: 'continuable', label: 'worker', name: 'deep' },
+      ],
+    })
+    await expect(h.post({ id: 'sub-1', steer: () => {} }, { text: 'hi' })).rejects.toThrow(/not a member/)
+    expect(h.runtime.store.forCoordinator(h.lead.id)).toBeUndefined()
+  })
+
+  it('carries diagnostic rows into a recovered swarm', async () => {
+    const first = harness({
+      extraRows: [{
+        kind: 'diagnostic',
+        id: 'broken-9',
+        reason: 'unavailable',
+        parentId: 'whatever',
+        depth: 1,
+        path: 'lead/broken',
+      }],
+    })
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    const second = first.reload()
+    const status = await second.run('status')
+    expect(status.text).toContain('recovered from the catalog after reload')
+    expect(status.text).toContain('Unreadable: @lead/broken (session broken-9) — unavailable')
+  })
+
+  it('does not recover a member-less swarm, even when the catalog reports a branch', async () => {
+    const h = harness({
+      extraRows: [{
+        kind: 'diagnostic',
+        id: 'broken-1',
+        reason: 'corrupt',
+        parentId: 'whatever',
+        depth: 1,
+        path: 'lead/broken',
+      }],
+    })
+    const status = await h.run('status')
+    expect(status.text).toBe('No swarm in this conversation.')
+    expect(h.runtime.store.forCoordinator(h.lead.id)).toBeUndefined()
+  })
+
+  it('refuses recovery for a session whose tree root is not resident', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    const orphaned = harness({ unrecoverable: [first.services.sessionOf('parser')] })
+    await expect(
+      orphaned.post({ id: first.services.sessionOf('parser'), steer: () => {} }, { text: 'hi' }),
+    ).rejects.toThrow(/not a member/)
+    expect(orphaned.runtime.store.forCoordinator(orphaned.lead.id)).toBeUndefined()
+  })
+
+  it('does not revive a member it removed before the reload', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    await first.addMember(first.lead, { name: 'checker', brief: 'y' })
+    await first.kill({ name: 'parser' })
+    const second = first.reload()
+    const status = await second.run('status')
+    expect(status.text).toContain('@checker (worker)')
+    expect(status.text).not.toContain('@parser')
+    await expect(second.post(second.agentOf('parser'), { text: '@lead hi' })).rejects.toThrow(/not a member/)
+  })
+
+  it('does not resurrect a swarm the user stopped in this process', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    await first.run('stop')
+    const second = first.reload()
+    const status = await second.run('status')
+    expect(status.text).toBe('No swarm in this conversation.')
+    await expect(second.post(second.agentOf('parser'), { text: 'hi' })).rejects.toThrow(/not a member/)
+  })
+
+  it('stops a recovered swarm and says what that could not do', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    const second = first.reload()
+    const stopped = await second.run('stop')
+    expect(stopped.text).toContain('1 member removed')
+    expect(stopped.text).toContain('rebuilt from the subagent catalog')
+    expect(stopped.text).toContain('no longer running')
+    expect(stopped.text).not.toContain('may still be running')
+    expect(second.runtime.store.forCoordinator(second.lead.id)?.closed).toBe(true)
+  })
+
+  it('recovers one swarm when two callers enter together', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    const second = first.reload()
+    second.services.holdCatalog()
+    // Issue the member's call first: it must resume first, so an unshared
+    // record would leave the coordinator reading an orphaned board.
+    const postPromise = second.post(second.agentOf('parser'), { text: '@lead racing' })
+    const statusPromise = second.status(second.lead)
+    second.services.releaseCatalog()
+    const [posted] = await Promise.all([postPromise, statusPromise])
+    expect(String(posted)).toContain('Posted #')
+    const swarm = second.runtime.store.forCoordinator(second.lead.id)
+    expect(swarm).toBeDefined()
+    expect(second.runtime.store.for(second.services.sessionOf('parser'))).toBe(swarm)
+    expect(String(await second.read(second.lead, {}))).toContain('@lead racing')
+  })
+
+  it('recovers a swarm started after a stop in the same process', async () => {
+    const first = harness()
+    await first.run('first swarm')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    await first.run('stop')
+    await first.run('second swarm')
+    await first.addMember(first.lead, { name: 'checker', brief: 'y' })
+    const second = first.reload()
+    const status = await second.run('status')
+    expect(status.text).toContain('@checker (worker)')
+    expect(status.text).not.toContain('@parser')
+    const posted = String(await second.post(second.agentOf('checker'), { text: '@lead alive' }))
+    expect(posted).toContain('Delivered to @lead')
+  })
+
+  it('tells a subagent of the swarm that it is not one of its members', async () => {
+    const h = harness()
+    await h.run('do work')
+    await expect(h.addMember({ id: 'plain-sub', steer: () => {} }, { name: 'helper', brief: 'x' }))
+      .rejects.toThrow(/not a member of its swarm/)
   })
 })
 
 describe('swarm_kill_member', () => {
   it('interrupts and disposes one member, then refuses later mentions', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    const text = String(await h.tool('swarm_kill_member').execute({ name: 'parser', reason: 'landed' }, { agent: h.lead as never, signal: new AbortController().signal }))
+    const text = String(await h.kill({ name: 'parser', reason: 'landed' }))
     expect(text).toContain('Removed @parser')
+    expect(text).toContain('It was running a turn, so the cancel signal was issued')
+    expect(text).toContain('Its session is released')
     expect(h.record.interrupts).toHaveLength(1)
     expect(h.record.disposed).toEqual(['parser'])
-    const swarm = h.runtime.store.forCoordinator('session-lead')
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
     expect(swarm?.members.get('parser')?.state).toBe('killed')
-    const again = String(await h.tool('swarm_kill_member').execute({ name: 'parser' }, { agent: h.lead as never, signal: new AbortController().signal }))
+    const again = String(await h.kill({ name: 'parser' }))
     expect(again).toContain('already removed')
+  })
+
+  it('refuses swarm tools from the removed member session', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    await h.kill({ name: 'parser' })
+    await expect(h.post(h.childFor('parser'), { text: '@lead still here' })).rejects.toThrow(/removed from the swarm/)
+    expect(h.runtime.store.for(h.services.sessionOf('parser'))).toBeUndefined()
+  })
+
+  it('refuses all five tools from a removed member session', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    await h.kill({ name: 'parser' })
+    const killed = { id: h.services.sessionOf('parser'), steer: () => {} }
+    const call = (name: string, args: Record<string, unknown>) =>
+      h.tool(name).execute(args, { agent: killed as never, signal: new AbortController().signal })
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['swarm_add_member', { name: 'helper', brief: 'x' }],
+      ['swarm_post', { text: 'hi' }],
+      ['swarm_read', {}],
+      ['swarm_status', {}],
+      ['swarm_kill_member', { name: 'helper' }],
+    ]
+    for (const [name, args] of calls) {
+      await expect(call(name, args), name).rejects.toThrow(/removed from the swarm/)
+    }
+  })
+
+  it('reports a failed interrupt instead of claiming the session stopped', async () => {
+    const h = harness({ failInterrupt: true })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    const text = String(await h.kill({ name: 'parser' }))
+    expect(text).toContain('cannot confirm its session stopped')
+    expect(text).toContain('interrupt failed: interrupt refused')
+    expect(text).toContain('may still be running')
+    expect(text).not.toContain('Its session is released')
+  })
+
+  it('agrees with the removal result when it refuses a removed session', async () => {
+    const h = harness({ failInterrupt: true })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    const removal = String(await h.kill({ name: 'parser' }))
+    const refusal = await h.post(h.childFor('parser'), { text: 'hi' }).catch((error: Error) => error.message)
+    for (const claim of ['can no longer use swarm tools', 'name stays taken', 'may still be running']) {
+      expect(removal, claim).toContain(claim)
+      expect(refusal, claim).toContain(claim)
+    }
+  })
+
+  it('reports a failed teardown instead of claiming the session stopped', async () => {
+    const h = harness({ failDispose: true })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    const text = String(await h.kill({ name: 'parser' }))
+    expect(text).toContain('cannot confirm its session stopped')
+    expect(text).toContain('teardown failed: teardown refused')
+  })
+
+  it('confirms a recovered member is idle instead of leaving its stop unconfirmed', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    const second = first.reload()
+    const text = String(await second.kill({ name: 'parser' }))
+    expect(text).toContain('Removed @parser')
+    expect(text).toContain('no activation left to release')
+    expect(text).toContain('no longer running')
+    expect(text).not.toContain('may still be running')
   })
 
   it('allows only the coordinator to remove members', async () => {
     const h = harness()
-    await h.command().handler({ commandId: 'c1' as never, agent: h.lead as never, rawInput: 'do work', attachments: [], signal: new AbortController().signal })
+    await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     await expect(
       h.tool('swarm_kill_member').execute({ name: 'parser' }, { agent: h.childFor('parser') as never, signal: new AbortController().signal }),
-    ).rejects.toThrow(/no active swarm/)
+    ).rejects.toThrow(/not its coordinator/)
   })
 })

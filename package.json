@@ -1,6 +1,6 @@
 {
   "name": "dsh-swarm",
-  "version": "0.1.1",
+  "version": "0.2.2",
   "description": "Adds a /swarm command: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
   "license": "MIT",
   "publishConfig": {

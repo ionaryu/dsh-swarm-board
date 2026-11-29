@@ -4,11 +4,15 @@
  * @module dsh-swarm/prompt
  */
 
-import { COORDINATOR_NAME } from './mentions.ts'
-import type { BoardPost, MemberRole, Swarm, SwarmMember } from './types.ts'
-
-/** Longest board text delivered in one mention before it is cut. */
-const DELIVERED_POST_MAX_CHARS = 4000
+import { COORDINATOR_NAME, RESERVED_NAMES } from './mentions.ts'
+import type {
+  BoardPost,
+  DeliveryOutcome,
+  MemberRole,
+  Swarm,
+  SwarmMember,
+  UnreadableBranch,
+} from './types.ts'
 
 /**
  * Shorten text to a bound, marking the cut.
@@ -53,19 +57,24 @@ export function coordinatorBrief(input: {
     '',
     '- Give each file, package, or investigation track its own member, named after what it owns (`parser`, `api-tests`, `docs`).',
     '- A brief states what the member owns, what it must not touch, and what done means. Members start with no memory of this conversation, so put everything they need in the brief.',
-    `- Add a \`verifier\` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.`,
+    '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.',
     '- Members coordinate only on the board. `@name` mentions deliver a post and wake that member; `@all` reaches everyone; `swarm_read` shows the history; `swarm_status` lists members and activity.',
     '- A finished member goes idle rather than away, and mentioning it wakes it again. Its completion notice reaches you as a new turn.',
     '- When only waiting remains, end your turn instead of polling. The next board post or completion notice starts a new turn.',
     '',
+    'Rules `swarm_add_member` enforces:',
+    `- A member name starts with a lowercase letter and uses only lowercase letters, digits and "-", at most 32 characters. A name is lowercased before it is checked, "_" is refused, and these names are reserved and unusable: ${RESERVED_NAMES.join(', ')}. A name the subagent catalog already holds in this conversation stays taken even after its member is removed.`,
+    `- At most ${input.maxMembers} live members at once; a further add is refused until one is removed.`,
+    '- A verifier report must name the exact command it ran and that command\'s exit status. A report without both is not a verification.',
+    '',
     'Report one consolidated result to the user: what changed, how it was verified, and anything the swarm could not finish.',
-    `Limits: at most ${input.maxMembers} members; each runs in its own subagent session on the "${input.provider}" provider.`,
+    `Limits: every member runs in its own subagent session on the "${input.provider}" provider.`,
   ].join('\n')
 }
 
 /**
  * The first prompt of one member. It carries the whole context that member has.
- * @param input - member identity, its brief, and the swarm it joined.
+ * @param input - member identity, its brief, the swarm it joined, and its peers.
  * @returns the exact text the member starts with.
  */
 export function memberBrief(input: {
@@ -74,16 +83,21 @@ export function memberBrief(input: {
   readonly title: string
   readonly task: string
   readonly brief: string
+  /** Live members at spawn time, excluding this one. */
+  readonly roster: readonly { readonly name: string; readonly role: MemberRole }[]
 }): string {
   const roleRules: Record<MemberRole, readonly string[]> = {
     worker: [],
     verifier: [
-      'As the verifier, read the changes and run the checks yourself. Report concrete failures to the owning member; do not rewrite their work.',
+      'As the verifier, read the changes and run the checks yourself. Every report you post must name the exact command you ran and its exit status; a report without both is not a verification. Report concrete failures to the owning member; do not rewrite their work.',
     ],
     monitor: [
       'As the monitor, stay idle. If the board goes quiet before the work is finished, post one nudge naming what is still open.',
     ],
   }
+  const roster = input.roster.length === 0
+    ? ['No other member existed when you were added; the coordinator adds them as the split grows.']
+    : input.roster.map(member => `- @${member.name} (${member.role})`)
   return [
     `You are @${input.name}, the ${input.role} on swarm "${input.title}". The coordinator is @${COORDINATOR_NAME}.`,
     '',
@@ -93,8 +107,12 @@ export function memberBrief(input: {
     'The swarm task:',
     input.task,
     '',
+    'Members at the time you were added:',
+    ...roster,
+    '',
     'Rules:',
     '- Do only what your brief assigns; leave everything another member owns alone.',
+    '- Only the coordinator adds or removes members. You cannot, so ask for a change on the board.',
     '- Talk on the board with `swarm_post`. Mention `@lead` when you are blocked, done, or handing something back; mention a member by `@name` to ask or report. `swarm_read` shows the history.',
     '- Do not message members privately; everything the swarm knows stays on the board.',
     '- When your piece is done, post a short report — what changed and how you checked it — then end your turn with a concise summary. The coordinator reads that summary when you settle.',
@@ -102,34 +120,134 @@ export function memberBrief(input: {
   ].join('\n')
 }
 
+/** One delivery failure and the names it affected. */
+export interface DeliveryFailure {
+  /** Recipients whose send failed for this reason. */
+  readonly names: readonly string[]
+  /** Short, de-duplicated reason. */
+  readonly reason: string
+}
+
+/**
+ * Split a post's delivery record into what arrived and why the rest did not.
+ * @param delivery - per-recipient outcomes recorded with the post.
+ * @returns delivered names, and failures grouped by reason.
+ */
+export function summarizeDelivery(delivery: readonly DeliveryOutcome[]): {
+  readonly delivered: readonly string[]
+  readonly failed: readonly DeliveryFailure[]
+} {
+  const delivered: string[] = []
+  const byReason = new Map<string, string[]>()
+  for (const entry of delivery) {
+    if (entry.outcome === 'delivered') {
+      if (!delivered.includes(entry.name)) delivered.push(entry.name)
+      continue
+    }
+    const reason = failureReason(entry)
+    const names = byReason.get(reason) ?? []
+    if (!names.includes(entry.name)) names.push(entry.name)
+    byReason.set(reason, names)
+  }
+  return { delivered, failed: [...byReason].map(([reason, names]) => ({ names, reason })) }
+}
+
+/** Longest stored and rendered delivery failure reason. */
+export const REASON_MAX_CHARS = 120
+
+/**
+ * Bound one delivery failure reason, for the record and for display.
+ * @param text - the reason as the harness reported it.
+ * @returns single-spaced text of at most {@link REASON_MAX_CHARS} characters.
+ */
+export function boundReason(text: string): string {
+  return clip(text.replace(/\s+/g, ' ').trim(), REASON_MAX_CHARS)
+}
+
+/**
+ * One short, de-duplicated label for a failed delivery.
+ * @param entry - the failed outcome.
+ * @returns the harness code with its message, or the message alone.
+ */
+function failureReason(entry: DeliveryOutcome): string {
+  const detail = entry.reason === undefined ? '' : boundReason(entry.reason)
+  if (entry.code === undefined) return detail === '' ? 'not delivered' : detail
+  return detail === '' ? entry.code : `${entry.code}: ${detail}`
+}
+
 /**
  * One board post as delivered to a recipient.
  * @param post - the stored post.
- * @returns a single delivery block, cut when it exceeds the delivery bound.
+ * @param maxChars - longest text kept before it is cut.
+ * @returns a single delivery block carrying any failed delivery.
  */
-export function formatPost(post: BoardPost): string {
+export function formatPost(post: BoardPost, maxChars: number): string {
   const speaker = post.from === 'swarm' ? 'swarm' : `@${post.from}`
   const audience = post.to.length === 0 ? '' : ` → ${post.to.map(name => `@${name}`).join(', ')}`
-  return `[#${post.seq}] ${speaker}${audience}: ${clip(post.text, DELIVERED_POST_MAX_CHARS)}`
+  const { failed } = summarizeDelivery(post.delivery)
+  const undelivered = failed.length === 0
+    ? ''
+    : ` — not delivered: ${failed.map(entry => `${entry.names.map(name => `@${name}`).join(', ')} (${entry.reason})`).join('; ')}`
+  return `[#${post.seq}] ${speaker}${audience}: ${clip(post.text, maxChars)}${undelivered}`
+}
+
+/** How much of the board one read or status view describes. */
+export interface BoardPage {
+  /** Newest post this swarm ever wrote; 0 for a fresh board. */
+  readonly written: number
+  /** Sequence of the oldest held post; 0 when nothing is held. */
+  readonly heldFirst: number
+  /** Sequence of the newest held post; 0 when nothing is held. */
+  readonly heldLast: number
+  /** Posts the board limit dropped. */
+  readonly dropped: number
+  /** Only posts after this sequence were selected. */
+  readonly afterSeq: number
+  /** Longest post text shown before it is cut. */
+  readonly maxChars: number
+  /** The read character budget, not the limit, cut the page. */
+  readonly budgetTrimmed?: boolean
+}
+
+/**
+ * The retained window and the loss it reports, as both board views phrase it.
+ * @param page - retained window and dropped count.
+ * @returns the shared window text.
+ */
+function heldWindow(page: BoardPage): string {
+  const held = `the board holds #${page.heldFirst}–#${page.heldLast} of #${page.written} written`
+  const dropped = page.dropped === 0
+    ? ''
+    : `; ${page.dropped} older post${page.dropped === 1 ? '' : 's'} dropped at boardLimit`
+  return `${held}${dropped}`
+}
+
+/**
+ * The header line above one board page, without its posts.
+ * @param count - posts the page shows.
+ * @param page - retained window, filter floor, and flags.
+ * @returns the header text.
+ */
+export function boardHeader(count: number, page: BoardPage): string {
+  const shown = `${count} post${count === 1 ? '' : 's'} shown${page.budgetTrimmed === true ? ' (read budget reached)' : ''}`
+  return `Board: ${shown}; ${heldWindow(page)}.`
 }
 
 /**
  * The board as `swarm_read` returns it.
- * @param posts - posts to show, oldest first.
- * @param input - total posts retained and the filter that selected these.
- * @returns a readable board page.
+ * @param posts - selected posts, oldest first.
+ * @param page - retained window, filter floor, and text bound.
+ * @returns a readable board page naming the window the store still holds.
  */
-export function formatBoard(
-  posts: readonly BoardPost[],
-  input: { readonly total: number; readonly oldestSeq: number },
-): string {
+export function formatBoard(posts: readonly BoardPost[], page: BoardPage): string {
+  if (page.written === 0) return 'The board is empty.'
   if (posts.length === 0) {
-    return input.total === 0
-      ? 'The board is empty.'
-      : `No posts after #${input.oldestSeq - 1}.`
+    return `No posts held after #${page.afterSeq}; ${heldWindow(page)}.`
   }
-  const head = `Board: ${posts.length} post${posts.length === 1 ? '' : 's'} shown, newest #${posts[posts.length - 1]?.seq ?? 0} of #${input.total}.`
-  return [head, ...posts.map(formatPost)].join('\n')
+  return [
+    boardHeader(posts.length, page),
+    ...posts.map(post => formatPost(post, page.maxChars)),
+  ].join('\n')
 }
 
 /**
@@ -137,28 +255,52 @@ export function formatBoard(
  */
 export type MemberActivity = 'running' | 'inactive' | 'unknown'
 
+/** What the catalog read reported about one swarm's membership. */
+export interface StatusReport {
+  /** Current activity by member session id. */
+  readonly activity: ReadonlyMap<string, MemberActivity>
+  /** Branches the catalog could not describe; their members are not counted. */
+  readonly unreadable?: readonly UnreadableBranch[]
+  /** Longest post text shown before it is cut. */
+  readonly maxChars: number
+}
+
 /**
  * The swarm overview as `/swarm status` and `swarm_status` return it.
  * @param swarm - the swarm to describe.
- * @param activity - current activity by member session id.
+ * @param report - current activity and the branches that could not be read.
  * @returns the status text.
  */
-export function formatStatus(
-  swarm: Swarm,
-  activity: ReadonlyMap<string, MemberActivity>,
-): string {
+export function formatStatus(swarm: Swarm, report: StatusReport): string {
   const members = [...swarm.members.values()]
+  const written = swarm.nextSeq - 1
+  const held = swarm.posts.length === 0
+    ? written === 0 ? 'empty board' : `empty board of #${written} written`
+    : `board #${swarm.posts[0].seq}–#${swarm.posts[swarm.posts.length - 1].seq} of #${written} written`
+  const dropped = swarm.droppedPosts === 0
+    ? ''
+    : `, ${swarm.droppedPosts} post${swarm.droppedPosts === 1 ? '' : 's'} dropped at boardLimit`
+  const flags = [
+    held + dropped,
+    ...(swarm.recovered ? ['recovered from the catalog after reload'] : []),
+    ...(swarm.closed ? ['closed'] : []),
+  ]
   const lines = [
-    `Swarm "${swarm.title}" — ${members.length} member${members.length === 1 ? '' : 's'}, ${swarm.posts.length} post${swarm.posts.length === 1 ? '' : 's'}${swarm.closed ? ', closed' : ''}.`,
+    `Swarm "${swarm.title}" — ${members.length} member${members.length === 1 ? '' : 's'}, ${flags.join(', ')}.`,
     `Task: ${clip(swarm.task.replace(/\s+/g, ' ').trim(), 400)}`,
     '',
     `@${COORDINATOR_NAME} (coordinator) — this conversation`,
   ]
+  if (members.length === 0) lines.push('Members: none.')
   for (const member of members) {
-    lines.push(describeMember(member, activity.get(member.sessionId) ?? 'unknown'))
+    lines.push(describeMember(member, report.activity.get(member.sessionId) ?? 'unknown'))
   }
+  if (swarm.recovered) {
+    lines.push('', 'Board history was not restored: this swarm was rebuilt from the subagent catalog after a reload, so posts from before it are gone.')
+  }
+  for (const branch of report.unreadable ?? []) lines.push(`Unreadable: ${describeBranch(branch, swarm)}`)
   const last = swarm.posts[swarm.posts.length - 1]
-  if (last !== undefined) lines.push('', `Last post: ${formatPost(last)}`)
+  if (last !== undefined) lines.push('', `Last post: ${formatPost(last, report.maxChars)}`)
   return lines.join('\n')
 }
 
@@ -172,6 +314,33 @@ function describeMember(member: SwarmMember, activity: MemberActivity): string {
   const state = member.state === 'killed'
     ? 'killed'
     : activity === 'running' ? 'running' : activity === 'inactive' ? 'waiting' : member.state
-  const session = member.sessionId.length > 8 ? `${member.sessionId.slice(0, 8)}…` : member.sessionId
-  return `@${member.name} (${member.role}) — ${state}, session ${session}`
+  return `@${member.name} (${member.role}) — ${state}, session ${shortSession(member.sessionId)}`
+}
+
+/**
+ * One unreadable catalog branch, with what its reason means for the listing.
+ * @param branch - the diagnostic row.
+ * @param swarm - the swarm being described, so a failed root read is not
+ * reported as missing members that the store still knows.
+ * @returns the line body.
+ */
+function describeBranch(branch: UnreadableBranch, swarm: Swarm): string {
+  const where = branch.path === undefined
+    ? `session ${shortSession(branch.sessionId)}`
+    : `@${branch.path} (session ${shortSession(branch.sessionId)})`
+  const effect = branch.reason === 'unsupported'
+    ? 'unknown child mode; its readable catalog was still traversed, so its descendants are counted'
+    : branch.sessionId === swarm.coordinatorId
+      ? 'the root catalog could not be read, so activity is unknown'
+      : 'that branch stopped, so members behind it are not listed or counted'
+  return `${where} — ${branch.reason}: ${effect}`
+}
+
+/**
+ * Shorten a session id for display.
+ * @param id - the full session id.
+ * @returns the first eight characters, ellipsized when longer.
+ */
+function shortSession(id: string): string {
+  return id.length > 8 ? `${id.slice(0, 8)}…` : id
 }

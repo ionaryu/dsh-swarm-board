@@ -18,16 +18,34 @@ const COORDINATOR_ALIASES = new Set(['lead', 'coordinator'])
 /** Structured audiences a mention may reach in one token. */
 const GROUP_ALIASES = new Set(['all', 'everyone', 'workers', 'verifiers', 'monitors'])
 
-/** Names a member may not take because the board gives them another meaning. */
-const RESERVED_NAMES = new Set([
+/**
+ * The name runtime notices are posted from. It is not a member name: reserving
+ * it keeps a post's sender unambiguous.
+ */
+export const NOTICE_NAME = 'swarm'
+
+/**
+ * Names a member may not take because the board gives them another meaning.
+ * The tool description and the refusal both render this list, so neither can
+ * advertise a narrower set than the check enforces.
+ */
+export const RESERVED_NAMES: readonly string[] = [...new Set([
   ...COORDINATOR_ALIASES,
+  NOTICE_NAME,
   'user',
   'human',
   ...GROUP_ALIASES,
-])
+])]
 
-/** Member names: lowercase, start with a letter, then letters, digits, `-` or `_`. */
-const MEMBER_NAME = /^[a-z][a-z0-9_-]{0,23}$/
+/** The same names, for the membership check itself. */
+const RESERVED = new Set(RESERVED_NAMES)
+
+/**
+ * Member names: the subagent runtime's own rule — 1–32 lowercase letters,
+ * digits, or hyphens, starting with a letter.
+ * @see `@deepseek-ai/dsh-subagent` `isAgentName`
+ */
+const MEMBER_NAME = /^[a-z][a-z0-9-]{0,31}$/
 
 /** `@name` after a boundary that is not a word character, `@`, or a dot. */
 const MENTION = /(?<![\w@.])@([A-Za-z0-9][A-Za-z0-9._-]*)/g
@@ -54,9 +72,11 @@ export function extractMentions(text: string): string[] {
 export function memberNameProblem(name: string): string | undefined {
   if (name.length === 0) return 'the name is empty'
   if (!MEMBER_NAME.test(name)) {
-    return `"${name}" must be lowercase, start with a letter, and use only letters, digits, "-" or "_" (at most 24 characters)`
+    return `"${name}" must start with a lowercase letter and use only lowercase letters, digits or "-" (at most 32 characters)`
   }
-  if (RESERVED_NAMES.has(name)) return `"${name}" is reserved by the board`
+  if (RESERVED.has(name)) {
+    return `"${name}" is reserved by the board (${RESERVED_NAMES.join(', ')})`
+  }
   return undefined
 }
 
