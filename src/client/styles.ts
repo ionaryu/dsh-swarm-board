@@ -56,7 +56,9 @@ const CSS = `
 }
 .sb-liveDot[data-state='closed'] { background: var(--dsw-alias-label-caption); }
 .sb-liveDot[data-state='recovered'] { background: var(--dsw-alias-state-warn-primary); }
+.sb-liveChip[data-state='active'] { color: var(--dsw-alias-state-success-primary); }
 .sb-liveChip[data-state='closed'] { color: var(--dsw-alias-label-tertiary); }
+.sb-liveChip[data-state='recovered'] { color: var(--dsw-alias-state-warn-primary); }
 .sb-tabs {
   display: flex;
   gap: 4px;

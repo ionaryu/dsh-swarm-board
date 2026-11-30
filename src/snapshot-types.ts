@@ -86,6 +86,13 @@ export interface SnapshotMember {
   readonly briefRecovered: boolean
   /** The brief was rebuilt from the member session's first user message. */
   readonly briefFromSession: boolean
+  /**
+   * The assignment inside the brief, without the kickoff preamble.
+   *
+   * Empty when the brief is the recovery placeholder and its session yielded no
+   * goal; the panel then shows its own explanation instead.
+   */
+  readonly goalSummary: string
   /** What the member is doing now, or null when its session could not be read. */
   readonly current: SnapshotCurrent | null
   /** Its board participation, counted over the whole board. */

@@ -128,6 +128,20 @@ function byClass(node: unknown, name: string): Element | undefined {
   return byAttribute(node, 'className', name, true)
 }
 
+/** Every element whose class name contains `name`. */
+function allByClass(node: unknown, name: string, found: Element[] = []): Element[] {
+  if (node === null || typeof node !== 'object') return found
+  if (Array.isArray(node)) {
+    for (const child of node) allByClass(child, name, found)
+    return found
+  }
+  const element = node as Element
+  const className = typeof element.props?.['className'] === 'string' ? element.props['className'] : ''
+  if (className.split(' ').includes(name)) found.push(element)
+  for (const child of element.children) allByClass(child, name, found)
+  return found
+}
+
 /** Find the first element whose prop equals `value` (or contains it, for class lists). */
 function byAttribute(
   node: unknown,
@@ -193,6 +207,7 @@ const BODY: SnapshotBody = {
       briefTruncated: false,
       briefRecovered: true,
       briefFromSession: false,
+      goalSummary: '',
       // The member's live activity is the running row's task line.
       current: { kind: 'tool', label: 'swarm_read', snippet: '', at: 1_699_999_950_000 },
       posts: { count: 1, lastAt: 1_699_999_800_000, lastSeq: 1, lastText: 'start the parser work' },
@@ -369,7 +384,10 @@ describe('the built browser half', () => {
 
     // Header and tabs.
     expect(text).toContain('Recovered swarm')
-    expect(text).toContain('Live')
+    // The header chip states the swarm's own state, not "Live" for a stopped or
+    // recovered swarm.
+    expect(text).toContain('Recovered')
+    expect(text).not.toContain('Live')
     for (const label of ['Overview', 'Board', 'Members', 'Graph']) expect(text).toContain(label)
     // The goal card carries the title and the task, and the recovered note says
     // what the payload holds.
@@ -384,7 +402,9 @@ describe('the built browser half', () => {
     expect(text).toContain('Running swarm_read')
     expect(text).toContain('@parser')
     // Progress: the one member posted once, so one of one tasks is done.
-    expect(text).toContain('1 of 1 tasks done')
+    expect(text).toContain('1 of 1 members reported')
+    // The progress card explains a rebuilt board in one dim line.
+    expect(text).toContain('so it holds only the coordinator')
     expect(text).toContain('Up next · 0')
     expect(text).toContain('Threads')
     expect(text).toContain('The team')
@@ -455,6 +475,7 @@ describe('the built browser half', () => {
           brief: 'Own packages/parser',
           briefRecovered: false,
           briefFromSession: true,
+          goalSummary: 'Own packages/parser',
         })),
       },
     }
@@ -500,5 +521,64 @@ describe('the built browser half', () => {
     expect(view.text()).toContain('/swarm <task>')
     // No tabs and no swarm chrome when there is nothing to show.
     expect(byClass(view.tree, 'sb-tabs')).toBeUndefined()
+  })
+
+  it('labels the header chip with the swarm\'s own state', () => {
+    const live = mount(BODY)
+    const recoveredChip = byClass(live.tree, 'sb-liveChip')
+    expect(recoveredChip?.props['data-state']).toBe('recovered')
+    // The chip is a dot plus its label, so the text has a leading space.
+    expect(textOf(recoveredChip).trim()).toBe('Recovered')
+
+    const active = mount({
+      ...BODY,
+      swarm: { ...BODY.swarm!, recovered: false, recoveredTitle: false, recoveredTask: false },
+    })
+    expect(textOf(byClass(active.tree, 'sb-liveChip')).trim()).toBe('Active')
+
+    const stopped = mount({ ...BODY, swarm: { ...BODY.swarm!, status: 'closed' as const } })
+    expect(textOf(byClass(stopped.tree, 'sb-liveChip')).trim()).toBe('Stopped')
+  })
+
+  it('shows the assignment instead of the kickoff preamble, with the brief as the tooltip', () => {
+    const kickoff = 'Agent lead sent a message: You are @parser, the worker on swarm "Audit". '
+      + 'The coordinator is @lead. Your brief: Own the external survey. The swarm task: audit. Rules: be brief.'
+    const view = mount({
+      ...BODY,
+      swarm: {
+        ...BODY.swarm!,
+        members: BODY.swarm!.members.map(member => ({
+          ...member,
+          brief: kickoff,
+          briefRecovered: false,
+          briefFromSession: false,
+          goalSummary: 'Own the external survey.',
+        })),
+      },
+    })
+    view.tab('members')
+    // The coordinator row comes first, so pick the member row by its tooltip.
+    const task = allByClass(view.tree, 'sb-memberTask').find(item => item.props['title'] === kickoff)
+    expect(task).toBeDefined()
+    // The full brief stays available rather than being lost to the summary.
+    expect(textOf(task)).toBe('Own the external survey.')
+  })
+
+  it('does not explain a rebuild when the board is the live record', () => {
+    const live = mount({ ...BODY, swarm: { ...BODY.swarm!, boardFromSession: false } })
+    expect(live.text()).not.toContain('so it holds only the coordinator')
+    expect(live.text()).toContain('members reported')
+  })
+
+  it('keeps one chip in the graph tab and the slider\'s Live button', () => {
+    const view = mount(BODY)
+    view.tab('graph')
+    // The header chip is outside the graph view; the tab itself has none.
+    const graph = byClass(view.tree, 'sb-graphView')
+    expect(graph).toBeDefined()
+    const chips = allByClass(graph, 'sb-chip')
+    expect(chips).toHaveLength(0)
+    // The Live control here is the slider's button.
+    expect(textOf(byClass(graph, 'sb-liveButton'))).toBe('Live')
   })
 })

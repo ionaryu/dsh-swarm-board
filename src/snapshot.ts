@@ -382,10 +382,91 @@ function memberView(
     briefTruncated: brief !== briefSource,
     briefRecovered: recoveredBrief && goal === undefined,
     briefFromSession: goal !== undefined,
+    // A placeholder has no assignment to summarize.
+    goalSummary: recoveredBrief && goal === undefined ? '' : summarizeGoal(briefSource),
     current: facts.current?.get(member.sessionId) ?? null,
     posts,
     createdAt: member.createdAt,
   }
+}
+
+/** Longest goal summary the panel prints inline. */
+export const GOAL_SUMMARY_CHARS = 120
+
+/** Phrases that introduce the member's assignment inside its brief. */
+const BRIEF_INTRODUCERS = ['your brief:', 'own:', 'task:'] as const
+
+/** Section headers the kickoff brief prints after the assignment. */
+const BRIEF_SECTIONS = ['the swarm task:', 'members at the time', 'rules:'] as const
+
+/**
+ * The assignment inside a member's brief, without the kickoff preamble.
+ *
+ * A member's stored brief is the whole kickoff message — who it is, that it was
+ * addressed by the coordinator, the assignment itself, and the rules. Inline in
+ * the panel that preamble buries the one line that matters, so this keeps the
+ * text after the phrase that introduces the assignment, the first sentence when
+ * no phrase exists, bounded to a word.
+ * @param brief - the stored brief, or a goal recovered from the session.
+ * @param max - longest summary kept.
+ * @returns the summary; the whole brief when stripping would leave nothing.
+ */
+export function summarizeGoal(brief: string, max: number = GOAL_SUMMARY_CHARS): string {
+  const text = brief.replace(/\s+/g, ' ').trim()
+  if (text === '') return ''
+  const introduced = afterIntroducer(text)
+  const summary = clipAtWord(introduced ?? firstSentence(text), max)
+  return summary === '' ? clipAtWord(text, max) : summary
+}
+
+/**
+ * The text after the first phrase that introduces the assignment.
+ * @param text - the whole brief, single-spaced.
+ * @returns the assignment text, or `undefined` when no phrase exists.
+ */
+function afterIntroducer(text: string): string | undefined {
+  const lower = text.toLowerCase()
+  let best: { at: number; end: number } | undefined
+  for (const marker of BRIEF_INTRODUCERS) {
+    const at = lower.indexOf(marker)
+    if (at < 0) continue
+    if (best === undefined || at < best.at) best = { at, end: at + marker.length }
+  }
+  if (best === undefined) return undefined
+  const rest = text.slice(best.end)
+  const lowerRest = rest.toLowerCase()
+  let stop = rest.length
+  for (const section of BRIEF_SECTIONS) {
+    const at = lowerRest.indexOf(section)
+    if (at >= 0) stop = Math.min(stop, at)
+  }
+  return rest.slice(0, stop).trim()
+}
+
+/**
+ * The first sentence of one text.
+ * @param text - the text, single-spaced.
+ * @returns the first sentence, or the whole text when it has no terminator.
+ */
+function firstSentence(text: string): string {
+  const match = /^(.+?[.!?])(?:\s|$)/.exec(text)
+  return (match?.[1] ?? text).trim()
+}
+
+/**
+ * Clip one text to a bound without cutting a word in half.
+ * @param text - the text to shorten.
+ * @param max - longest result kept, ellipsis included.
+ * @returns the text, or its head followed by an ellipsis.
+ */
+function clipAtWord(text: string, max: number): string {
+  const value = text.trim()
+  if (value.length <= max) return value
+  const head = value.slice(0, Math.max(1, max - 1))
+  const cut = head.lastIndexOf(' ')
+  // A single long token has no boundary to respect, so it is cut as it is.
+  const kept = cut > 0 ? head.slice(0, cut) : head
+  return `${kept.trimEnd()}…`
 }
 
 /** Longest head of a participant's newest post kept for the panel. */

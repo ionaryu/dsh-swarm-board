@@ -171,17 +171,17 @@ function view(swarm: SnapshotSwarm, tab: PanelTab, chrome: Chrome, state: ViewSt
 /** Title on the left, the live chip on the right. */
 function header(swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
   const chip = statusChip(swarm)
-  const closed = swarm.status === 'closed'
+  const label = t(chipLabelKey(chip))
   const title = titleOf(swarm, t)
   return h('header', { className: 'sb-head', key: 'head' },
     h('h1', { className: 'sb-title', title }, title),
     h('span', {
       className: 'sb-liveChip',
       'data-state': chip,
-      title: t(chipLabelKey(chip)),
+      title: label,
     },
     h('span', { className: 'sb-liveDot', 'data-state': chip, 'aria-hidden': 'true' }),
-    closed ? t('statusClosed') : t('live'),
+    label,
     ),
   )
 }

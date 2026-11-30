@@ -111,6 +111,20 @@ function subLine(member: SnapshotMember, chrome: Chrome): string | undefined {
   return relativeTime(member.current.at, chrome.now, chrome.t)
 }
 
+/**
+ * One member's goal as it reads inline.
+ *
+ * The payload's summary is the assignment without the kickoff preamble; when it
+ * is empty the member has no recoverable goal, so the panel's own explanation
+ * stands in. The full brief travels as the element's tooltip.
+ * @param member - the member view.
+ * @param t - translate function.
+ * @returns the inline goal text.
+ */
+function goalText(member: SnapshotMember, t: SwarmTranslate): string {
+  return member.goalSummary !== '' ? member.goalSummary : briefOf(member, t)
+}
+
 /** The Overview tab. */
 export function overviewView(
   swarm: SnapshotSwarm,
@@ -172,9 +186,14 @@ export function overviewView(
         'aria-expanded': progressOpen ? 'true' : 'false',
         onClick: toggleProgress,
       },
-      h('span', { className: 'sb-cardTitle' }, t('tasksDone', { done: progress.done.length, total: progress.total })),
+      h('span', { className: 'sb-cardTitle' }, t('membersReported', { done: progress.done.length, total: progress.total })),
       h('span', { className: 'sb-chevron', 'data-open': progressOpen ? 'true' : undefined }, '›'),
       ),
+      // A rebuilt board holds only the coordinator's posts, so "not reported
+      // yet" is the board's state rather than the members' work.
+      swarm.boardFromSession
+        ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress'))
+        : null,
       progressOpen && progress.done.length > 0
         ? h('ul', { className: 'sb-taskRows' }, ...progress.done.map(member => h('li', {
           className: 'sb-taskRow',
@@ -182,7 +201,7 @@ export function overviewView(
         },
         h('span', { className: 'sb-check', 'aria-hidden': 'true' }, '✓'),
         h('div', { className: 'sb-taskBody' },
-          h('p', { className: 'sb-taskText' }, briefOf(member, t)),
+          h('p', { className: 'sb-taskText', title: briefOf(member, t) }, goalText(member, t)),
           h('p', { className: 'sb-taskSub' }, member.posts.lastText ?? t('threadNoPost')),
         ),
         memberChip(member, chrome),
@@ -198,7 +217,7 @@ export function overviewView(
           },
           h('span', { className: 'sb-circle', 'aria-hidden': 'true' }),
           h('div', { className: 'sb-taskBody' },
-            h('p', { className: 'sb-taskText' }, briefOf(member, t)),
+            h('p', { className: 'sb-taskText', title: briefOf(member, t) }, goalText(member, t)),
           ),
           memberChip(member, chrome),
           ))),
@@ -214,13 +233,16 @@ export function overviewView(
       : h('ul', { className: 'sb-threads' }, ...threadCards.map(thread => h('li', {
         className: 'sb-thread',
         key: `thread-${thread.member.name}`,
+        'aria-label': thread.label,
       },
       h('div', { className: 'sb-threadHead' },
         h('span', { className: 'sb-state', 'data-state': thread.member.state }, t(memberStateKey(thread.member.state))),
         h('span', { className: 'sb-threadFraction' }, thread.fraction),
       ),
-      h('p', { className: 'sb-threadDesc' }, briefOf(thread.member, t)),
-      h('p', { className: 'sb-threadNow' }, thread.now === null ? t('threadNoPost') : t('threadNow', { text: thread.now })),
+      h('p', { className: 'sb-threadDesc', title: briefOf(thread.member, t) }, goalText(thread.member, t)),
+      thread.now === null
+        ? null
+        : h('p', { className: 'sb-threadNow' }, t('threadNow', { text: thread.now })),
       ))),
   ))
 
@@ -363,7 +385,7 @@ export function membersView(swarm: SnapshotSwarm, chrome: Chrome, state: Members
       h('span', { className: 'sb-name' }, `@${member.name}`),
       h('span', { className: 'sb-role' }, t(memberRoleKey(member.role))),
     ),
-    h('p', { className: 'sb-memberTask' }, briefOf(member, t)),
+    h('p', { className: 'sb-memberTask', title: briefOf(member, t) }, goalText(member, t)),
     h('p', { className: 'sb-memberSub' }, member.posts.lastText ?? t('threadNoPost')),
   ),
   h('div', { className: 'sb-memberRight' },
@@ -490,7 +512,6 @@ export function graphView(swarm: SnapshotSwarm, chrome: Chrome, state: GraphStat
         posts: swarm.posts.length,
         span: spanLabel(layout.span),
       })),
-      h('span', { className: 'sb-chip', 'data-status': 'active' }, t('live')),
     ),
     h('div', { className: 'sb-graphControls' },
       h('input', {

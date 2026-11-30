@@ -23,6 +23,7 @@ export function memberView(overrides: Partial<SnapshotMember> = {}): SnapshotMem
     briefTruncated: false,
     briefRecovered: false,
     briefFromSession: false,
+    goalSummary: 'Own packages/parser',
     current: null,
     posts: NO_POSTS,
     createdAt: 1,

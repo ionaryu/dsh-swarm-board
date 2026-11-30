@@ -8,11 +8,13 @@ import type { MemberActivity, StatusReport } from '../src/prompt.ts'
 import type { SwarmRuntime } from '../src/runtime.ts'
 import { resolveConfig } from '../src/config.ts'
 import {
+  GOAL_SUMMARY_CHARS,
   buildSwarmView,
   createActivityReader,
   createRecoverer,
   parseSnapshotQuery,
   readSnapshot,
+  summarizeGoal,
   type SnapshotDeps,
 } from '../src/snapshot.ts'
 import { NO_SESSION_FACTS, type SessionFacts } from '../src/sessions.ts'
@@ -222,6 +224,35 @@ describe('buildSwarmView', () => {
       .toEqual({ count: 0, lastAt: null, lastSeq: null, lastText: null })
   })
 
+  it('summarizes the assignment out of the kickoff brief, and keeps the brief whole', () => {
+    const { store } = build()
+    const swarm = swarmOf(store)
+    const kickoff = [
+      'You are @parser, the worker on swarm "Audit trail". The coordinator is @lead.',
+      '',
+      'Your brief:',
+      'Own packages/parser: read every token, reject nothing silently.',
+      '',
+      'The swarm task:',
+      'Add an audit trail',
+      '',
+      'Rules:',
+      '- Do only what your brief assigns.',
+    ].join('\n')
+    store.addMember(swarm, { name: 'parser', role: 'worker', sessionId: 'child-1', brief: kickoff, createdAt: NOW, state: 'running' })
+    const view = buildSwarmView(swarm, report({}), {
+      posts: 50,
+      textChars: 800,
+      briefChars: 2_000,
+      boardLimit: 50,
+    })
+    const member = view.members[0]!
+    // The preamble and the sections after the assignment are gone.
+    expect(member.goalSummary).toBe('Own packages/parser: read every token, reject nothing silently.')
+    // The full brief is still what the panel carries for the tooltip.
+    expect(member.brief).toBe(kickoff)
+  })
+
   it('carries a notice flag and the unreadable branches it was given', () => {
     const { store } = build()
     const swarm = swarmOf(store)
@@ -264,6 +295,49 @@ describe('buildSwarmView', () => {
     expect(liveView.recoveredTitle).toBe(false)
     expect(liveView.recoveredTask).toBe(false)
     expect(liveView.members[0]?.briefRecovered).toBe(false)
+  })
+})
+
+describe('summarizeGoal', () => {
+  it('keeps the assignment after each introducing phrase', () => {
+    expect(summarizeGoal('Agent lead sent a message: You are @survey. Your brief: Own the external survey.'))
+      .toBe('Own the external survey.')
+    expect(summarizeGoal('OWN: audit the parser')).toBe('audit the parser')
+    expect(summarizeGoal('Task: ship the release notes')).toBe('ship the release notes')
+    // Case-insensitive.
+    expect(summarizeGoal('YOUR BRIEF: audit it')).toBe('audit it')
+    // The earliest introducing phrase wins, so a later one stays inside the text.
+    expect(summarizeGoal('Task: ship. OWN: ignore')).toBe('ship. OWN: ignore')
+  })
+
+  it('cuts the kickoff sections that follow the assignment', () => {
+    const kickoff = 'You are @parser, the worker. Your brief: Own the lexer. '
+      + 'The swarm task: audit. Members at the time you were added: none. Rules: stay in scope.'
+    expect(summarizeGoal(kickoff)).toBe('Own the lexer.')
+  })
+
+  it('falls back to the first sentence when no phrase introduces a brief', () => {
+    expect(summarizeGoal('Fix the lexer. Then ship it.')).toBe('Fix the lexer.')
+    expect(summarizeGoal('No terminator here')).toBe('No terminator here')
+  })
+
+  it('clips to a word boundary and marks the cut', () => {
+    const brief = 'Own packages/parser and make sure every token round-trips through the audit log without silent '
+      + 'loss, then verify the replay path end to end and report exactly what you checked to the coordinator'
+    const summary = summarizeGoal(brief)
+    expect(summary.length).toBeLessThanOrEqual(GOAL_SUMMARY_CHARS)
+    expect(summary.endsWith('…')).toBe(true)
+    // No word was cut in half: the last kept word is a whole word of the brief.
+    const kept = summary.slice(0, -1).trimEnd()
+    const lastWord = kept.slice(kept.lastIndexOf(' ') + 1)
+    expect(brief.split(' ')).toContain(lastWord)
+  })
+
+  it('keeps the whole brief when stripping would leave nothing', () => {
+    expect(summarizeGoal('Your brief:')).toBe('Your brief:')
+    expect(summarizeGoal('')).toBe('')
+    // A single long token has no boundary to respect, so it is cut as it is.
+    expect(summarizeGoal('x'.repeat(200))).toHaveLength(GOAL_SUMMARY_CHARS)
   })
 })
 

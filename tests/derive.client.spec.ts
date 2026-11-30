@@ -78,10 +78,12 @@ describe('threads', () => {
     })
     const cards = threads(swarm, EN)
     expect(cards.map(card => [card.member.name, card.fraction, card.now])).toEqual([
-      ['parser', '3/9', 'lexer done'],
-      ['docs', '0/9', null],
+      ['parser', '3 / 9 posts', 'lexer done'],
+      ['docs', 'No posts yet', null],
     ])
-    expect(threads(swarm, KO)[0]?.fraction).toBe('3/9')
+    expect(threads(swarm, KO)[0]?.fraction).toBe('3 / 9개 게시물')
+    // The card carries a short accessible label of its own.
+    expect(threads(swarm, EN)[0]?.label).toBe('Thread for @parser')
   })
 
   it('skips a member whose goal was never recovered', () => {

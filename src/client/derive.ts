@@ -72,6 +72,8 @@ export interface ThreadView {
   readonly fraction: string
   /** Head of its newest post, or null when it never posted. */
   readonly now: string | null
+  /** Short accessible label for the card. */
+  readonly label: string
 }
 
 /**
@@ -89,8 +91,13 @@ export function threads(swarm: SnapshotSwarm, t: SwarmTranslate): ThreadView[] {
     .filter(member => !member.briefRecovered)
     .map(member => ({
       member,
-      fraction: t('threadFraction', { count: member.posts.count, total: swarm.board.written }),
+      // A member with no posts says so once; the fraction would read "0 / 14
+      // posts" next to the same "No posts yet" line.
+      fraction: member.posts.count === 0
+        ? t('threadNoPost')
+        : t('threadFraction', { count: member.posts.count, total: swarm.board.written }),
       now: member.posts.lastText,
+      label: t('threadLabel', { name: member.name }),
     }))
 }
 
