@@ -143,17 +143,6 @@ export function countsLine(swarm: SnapshotSwarm, t: SwarmTranslate): string {
 }
 
 /**
- * The "what is running now" line.
- * @param swarm - the swarm to describe.
- * @param t - translate function.
- * @returns the line.
- */
-export function runningLine(swarm: SnapshotSwarm, t: SwarmTranslate): string {
-  if (swarm.running.length === 0) return t('nothingRunning')
-  return t('runningNow', { names: swarm.running.map(name => `@${name}`).join(', ') })
-}
-
-/**
  * Dictionary key of one role.
  * @param role - the member role.
  * @returns the key.

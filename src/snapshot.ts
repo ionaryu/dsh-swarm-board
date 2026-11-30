@@ -28,6 +28,7 @@ import type {
   SnapshotDelivery,
   SnapshotMember,
   SnapshotPost,
+  SnapshotPostStats,
   SnapshotSwarm,
   SnapshotTrim,
   SnapshotUnreadable,
@@ -320,14 +321,17 @@ export function buildSwarmView(
   options: SwarmViewOptions,
   facts: ViewFacts = {},
 ): SnapshotSwarm {
-  const members = [...swarm.members.values()]
-    .map(member => memberView(member, report, options.briefChars, facts))
   // A swarm whose store lost its posts reports the board rebuilt from the log.
   const rebuilt = swarm.posts.length === 0 && facts.board !== undefined && facts.board.length > 0
   const source: readonly BoardPost[] = rebuilt ? facts.board ?? [] : swarm.posts
   const board = boardView(swarm, source, rebuilt, options.boardLimit)
   const held = options.posts === 0 ? [] : source.slice(-options.posts)
   const posts = held.map(post => postView(post, options.textChars))
+  // Counted over the board this body reports, not over the included window, so a
+  // bounded or trimmed post list cannot make a member look idle.
+  const stats = postStatsOf(source)
+  const members = [...swarm.members.values()]
+    .map(member => memberView(member, report, options.briefChars, facts, stats.get(member.name) ?? EMPTY_POST_STATS))
   return {
     title: swarm.title,
     task: swarm.task,
@@ -344,6 +348,7 @@ export function buildSwarmView(
       sessionId: swarm.coordinatorId,
       name: COORDINATOR_NAME,
       activity: report.activity.get(swarm.coordinatorId) ?? 'unknown',
+      posts: stats.get(COORDINATOR_NAME) ?? EMPTY_POST_STATS,
     },
     board,
     counts: countsView(members, posts, board),
@@ -360,6 +365,7 @@ function memberView(
   report: StatusReport,
   briefChars: number,
   facts: ViewFacts,
+  posts: SnapshotPostStats,
 ): SnapshotMember {
   const activity = report.activity.get(member.sessionId) ?? 'unknown'
   const recoveredBrief = member.brief === RECOVERED_BRIEF
@@ -377,8 +383,42 @@ function memberView(
     briefRecovered: recoveredBrief && goal === undefined,
     briefFromSession: goal !== undefined,
     current: facts.current?.get(member.sessionId) ?? null,
+    posts,
     createdAt: member.createdAt,
   }
+}
+
+/** Longest head of a participant's newest post kept for the panel. */
+const POST_STATS_CHARS = 120
+
+/** Board participation of one participant that never posted. */
+const EMPTY_POST_STATS: SnapshotPostStats = { count: 0, lastAt: null, lastSeq: null, lastText: null }
+
+/**
+ * Aggregate board participation per sender, over one board.
+ * @param source - the board this body reports: the store's, or a rebuild.
+ * @returns one entry per sender that posted; runtime notices are not senders.
+ */
+function postStatsOf(source: readonly BoardPost[]): Map<string, SnapshotPostStats> {
+  const counts = new Map<string, number>()
+  const newest = new Map<string, BoardPost>()
+  for (const post of source) {
+    if (post.notice === true) continue
+    counts.set(post.from, (counts.get(post.from) ?? 0) + 1)
+    const current = newest.get(post.from)
+    if (current === undefined || post.seq >= current.seq) newest.set(post.from, post)
+  }
+  const stats = new Map<string, SnapshotPostStats>()
+  for (const [name, count] of counts) {
+    const last = newest.get(name)
+    stats.set(name, {
+      count,
+      lastAt: last?.time ?? null,
+      lastSeq: last?.seq ?? null,
+      lastText: last === undefined ? null : clip(last.text, POST_STATS_CHARS),
+    })
+  }
+  return stats
 }
 
 /** Project the board window, from the store or from a rebuild. */

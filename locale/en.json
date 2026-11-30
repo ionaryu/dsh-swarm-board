@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Swarm",
-    "description": "Adds a /swarm command and a live swarm panel: a coordinator splits the task across named agent members that coordinate on one shared mention board, and the sidebar shows what each member is doing now, the goal it was given, board posts, and delivery failures — rebuilt from the session logs after a reload."
+    "description": "Adds a /swarm command and a live swarm panel with Overview, Board, Members and Graph tabs: the goal, what each member is doing now, task progress, per-member threads with pixel avatars, a filterable board, and a post timeline. Everything is rebuilt from the session logs after a reload."
   }
 }

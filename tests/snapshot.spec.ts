@@ -92,7 +92,8 @@ describe('buildSwarmView', () => {
     expect(view.provider).toBe('spawn')
     expect(view.status).toBe('active')
     expect(view.recovered).toBe(false)
-    expect(view.coordinator).toEqual({ sessionId: 'coordinator', name: 'lead', activity: 'running' })
+    expect(view.coordinator).toMatchObject({ sessionId: 'coordinator', name: 'lead', activity: 'running' })
+    expect(view.coordinator.posts).toEqual({ count: 0, lastAt: null, lastSeq: null, lastText: null })
     expect(view.members).toHaveLength(1)
     const member = view.members[0]!
     expect(member).toMatchObject({
@@ -184,6 +185,41 @@ describe('buildSwarmView', () => {
       { name: 'parser', sessionId: 'child-1', outcome: 'delivered' },
       { name: 'docs', outcome: 'failed', code: 'NOT_CONTINUABLE', reason: 'session does not accept follow-up input' },
     ])
+  })
+
+  it('counts each participant\'s posts over the whole board, not the window', () => {
+    const { store } = build()
+    const swarm = swarmOf(store)
+    store.addMember(swarm, { name: 'parser', role: 'worker', sessionId: 'child-1', brief: 'b', createdAt: NOW, state: 'running' })
+    store.addMember(swarm, { name: 'docs', role: 'worker', sessionId: 'child-2', brief: 'b', createdAt: NOW, state: 'waiting' })
+    // parser posts twice, lead once, and a runtime notice is not a participant.
+    store.append(swarm, { from: 'lead', to: ['parser'], text: 'start', time: NOW + 1 })
+    store.append(swarm, { from: 'parser', to: ['lead'], text: 'first report', time: NOW + 2 })
+    store.append(swarm, { from: 'parser', to: [], text: 'second report', time: NOW + 3 })
+    store.append(swarm, { from: 'swarm', to: [], text: '@parser settled', time: NOW + 4, notice: true })
+    // The window keeps one post, but the counts still describe the board.
+    const view = buildSwarmView(swarm, report({ 'child-1': 'running' }), {
+      posts: 1,
+      textChars: 800,
+      briefChars: 320,
+      boardLimit: 50,
+    })
+    expect(view.posts).toHaveLength(1)
+    expect(view.coordinator.posts).toEqual({
+      count: 1,
+      lastAt: NOW + 1,
+      lastSeq: 1,
+      lastText: 'start',
+    })
+    const parser = view.members.find(member => member.name === 'parser')
+    expect(parser?.posts).toEqual({
+      count: 2,
+      lastAt: NOW + 3,
+      lastSeq: 3,
+      lastText: 'second report',
+    })
+    expect(view.members.find(member => member.name === 'docs')?.posts)
+      .toEqual({ count: 0, lastAt: null, lastSeq: null, lastText: null })
   })
 
   it('carries a notice flag and the unreadable branches it was given', () => {

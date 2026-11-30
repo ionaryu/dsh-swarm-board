@@ -55,6 +55,23 @@ export interface SnapshotDelivery {
   readonly reason?: string
 }
 
+/**
+ * What one board participant posted, over the whole board this body reports.
+ *
+ * Counted host-side rather than from the included window, so a trimmed or
+ * bounded post list cannot make a member look idle.
+ */
+export interface SnapshotPostStats {
+  /** Posts this participant sent; a runtime notice is not one of them. */
+  readonly count: number
+  /** Time of its newest post, or null when it never posted. */
+  readonly lastAt: number | null
+  /** Sequence of its newest post, or null when it never posted. */
+  readonly lastSeq: number | null
+  /** Head of that post's text, clipped, or null when it never posted. */
+  readonly lastText: string | null
+}
+
 /** One member, with its brief bounded for the wire and its live activity. */
 export interface SnapshotMember {
   readonly name: string
@@ -71,6 +88,8 @@ export interface SnapshotMember {
   readonly briefFromSession: boolean
   /** What the member is doing now, or null when its session could not be read. */
   readonly current: SnapshotCurrent | null
+  /** Its board participation, counted over the whole board. */
+  readonly posts: SnapshotPostStats
   readonly createdAt: number
 }
 
@@ -144,6 +163,8 @@ export interface SnapshotSwarm {
     /** Board name the coordinator posts under. */
     readonly name: string
     readonly activity: SnapshotActivity
+    /** The coordinator's own board participation. */
+    readonly posts: SnapshotPostStats
   }
   readonly board: SnapshotBoard
   readonly counts: SnapshotCounts

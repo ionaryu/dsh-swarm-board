@@ -1,14 +1,16 @@
 /**
  * Browser-half regression test, run against the real bundle.
  *
- * The panel once rendered raw locale keys in the installed GUI: its body read
- * the shell's synthesized `t` seat, which does not resolve an installed
- * bundle's declared namespace, while the sidebar label — bound by this plugin
- * itself — worked. This test loads `lib/client.js` through the module-loader
- * protocol with a locale shim whose `bind(namespace)` returns the key for a
- * namespace it does not know, renders the panel with that broken seat in
- * `props.t`, and asserts every string actually came from the injected
- * translator.
+ * Two things this file must keep proving:
+ *
+ * 1. The panel's strings come from the translator this plugin injects, never
+ *    from the shell's synthesized `t` seat (which does not resolve an installed
+ *    bundle's namespace — that is why the GUI once showed raw keys).
+ * 2. The tab layout is real: the same mounted panel switches between Overview,
+ *    Board, Members and Graph, and the Board and Members tabs filter locally.
+ *
+ * The React stand-in below keeps hook state between renders, so a click handler
+ * and the state it writes can be followed exactly as the shell would.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
 import { buildClientScript, wrapClientBundle } from '../scripts/bundle.mjs'
@@ -63,24 +65,32 @@ function fakeLocale() {
   }
 }
 
-/** The seed one render reads: the poll loop is not started in this test. */
+/** Persistent hook slots for one mount. */
+let slots: unknown[] = []
+/** Index of the hook the current render is at. */
+let slot = 0
+/** The panel state the first `useState` is seeded with, on the first render only. */
 let seed: PanelState | undefined
 
-/** A React stand-in: it builds a plain tree and runs one render's hooks. */
+/** A React stand-in with hook state, so a click can change the next render. */
 const react = {
   createElement(type: unknown, props?: unknown, ...children: unknown[]): Element {
     return { type, props: (props ?? {}) as Record<string, unknown>, children }
   },
-  useState(initial: unknown): [unknown, () => void] {
-    const value = seed ?? initial
-    seed = undefined
-    return [value, () => {}]
+  useState(initial: unknown): [unknown, (next: unknown) => void] {
+    const index = slot
+    slot += 1
+    if (!(index in slots)) slots[index] = index === 0 && seed !== undefined ? seed : initial
+    const value = slots[index]
+    return [value, (next: unknown) => {
+      slots[index] = typeof next === 'function' ? (next as (previous: unknown) => unknown)(slots[index]) : next
+    }]
   },
   useMemo(factory: () => unknown): unknown {
     return factory()
   },
   useEffect(): void {
-    // The poll loop is exercised by its own tests; a render here must not start one.
+    // The poll loop has its own tests; a render here must not start one.
   },
 }
 
@@ -115,19 +125,29 @@ function textOf(node: unknown): string {
 
 /** Find the first element whose class name contains `name`. */
 function byClass(node: unknown, name: string): Element | undefined {
+  return byAttribute(node, 'className', name, true)
+}
+
+/** Find the first element whose prop equals `value` (or contains it, for class lists). */
+function byAttribute(
+  node: unknown,
+  prop: string,
+  value: string,
+  contains = false,
+): Element | undefined {
   if (node === null || typeof node !== 'object') return undefined
   if (Array.isArray(node)) {
     for (const child of node) {
-      const found = byClass(child, name)
+      const found = byAttribute(child, prop, value, contains)
       if (found !== undefined) return found
     }
     return undefined
   }
   const element = node as Element
-  const className = typeof element.props?.className === 'string' ? element.props.className : ''
-  if (className.split(' ').includes(name)) return element
+  const raw = element.props?.[prop]
+  if (typeof raw === 'string' && (contains ? raw.split(' ').includes(value) : raw === value)) return element
   for (const child of element.children) {
-    const found = byClass(child, name)
+    const found = byAttribute(child, prop, value, contains)
     if (found !== undefined) return found
   }
   return undefined
@@ -149,27 +169,33 @@ const BODY: SnapshotBody = {
     recoveredTask: true,
     boardFromSession: true,
     createdAt: 1_699_999_000_000,
-    coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'inactive' },
+    coordinator: {
+      sessionId: 'coordinator',
+      name: 'lead',
+      activity: 'inactive',
+      posts: { count: 2, lastAt: 1_699_999_900_000, lastSeq: 2, lastText: 'and the docs' },
+    },
     board: { written: 2, heldFirst: 1, heldLast: 2, dropped: 0, limit: 200 },
     counts: {
-      members: { total: 1, running: 0, waiting: 1, killed: 0, unknown: 0 },
+      members: { total: 1, running: 1, waiting: 0, killed: 0, unknown: 0 },
       posts: 2,
       dropped: 0,
       failedDeliveries: 1,
     },
-    running: [],
+    running: ['parser'],
     members: [{
       name: 'parser',
       role: 'worker',
-      state: 'waiting',
-      activity: 'inactive',
+      state: 'running',
+      activity: 'running',
       sessionId: 'child-1-abcdefgh',
       brief: '(brief unavailable after reload; ask the coordinator to restate the work)',
       briefTruncated: false,
       briefRecovered: true,
       briefFromSession: false,
-      // The member's live activity is the row's primary line.
+      // The member's live activity is the running row's task line.
       current: { kind: 'tool', label: 'swarm_read', snippet: '', at: 1_699_999_950_000 },
+      posts: { count: 1, lastAt: 1_699_999_800_000, lastSeq: 1, lastText: 'start the parser work' },
       createdAt: 1_699_999_500_000,
     }],
     posts: [
@@ -177,7 +203,7 @@ const BODY: SnapshotBody = {
         seq: 1,
         from: 'lead',
         to: ['parser'],
-        text: 'start the parser work',
+        text: 'start the `parser` work',
         truncated: false,
         time: 1_699_999_800_000,
         notice: false,
@@ -214,6 +240,75 @@ beforeAll(async () => {
   const script = await buildClientScript()
   exportsOfBundle = loadBundle(wrapClientBundle(script, 'dsh-swarm-board'))
 }, 60_000)
+
+/** Register the plugin against a fake client context and return its panel entry. */
+function mount(body: SnapshotBody) {
+  const locale = fakeLocale()
+  const entries: Array<{ options: SlotOptionsLike; component: unknown }> = []
+  const ctx = {
+    slots: {
+      inject: (_slot: string, factory: () => () => void) => factory(),
+      register: (options: SlotOptionsLike, component: unknown) => {
+        entries.push({ options, component })
+        return () => {}
+      },
+    },
+    effect: (run: () => void | (() => void)) => { run(); return () => {} },
+    get: (service: string) => (service === 'locale' ? locale : undefined),
+  }
+  ;(exportsOfBundle.apply as (ctx: unknown) => void)(ctx)
+  const panel = entries[1]!
+  const injected = panel.options.inject?.() ?? {}
+  slots = []
+  slot = 0
+  seed = { kind: 'ok', value: body }
+  const render = (): unknown => {
+    slot = 0
+    return (panel.component as (props: unknown) => unknown)({
+      ...injected,
+      // Present exactly as the shell composes it; the panel must ignore it.
+      t: locale.bind('unknown-namespace'),
+      useSessions: (selector: (state: unknown) => unknown) => selector(SESSIONS),
+    })
+  }
+  let tree = render()
+  const mounted = {
+    get tree(): unknown {
+      return tree
+    },
+    /** Click the first element with this class and re-render. */
+    click(className: string): void {
+      const target = byClass(tree, className)
+      if (target === undefined) throw new Error(`no element with class ${className}`)
+      const onClick = target.props['onClick']
+      if (typeof onClick !== 'function') throw new Error(`${className} has no click handler`)
+      ;(onClick as () => void)()
+      tree = render()
+    },
+    /** Click one tab by its `data-tab` value and re-render. */
+    tab(name: string): void {
+      const target = byAttribute(tree, 'data-tab', name)
+      if (target === undefined) throw new Error(`no tab ${name}`)
+      const onClick = target.props['onClick']
+      if (typeof onClick !== 'function') throw new Error(`tab ${name} has no click handler`)
+      ;(onClick as () => void)()
+      tree = render()
+    },
+    /** Type into the search field with this placeholder and re-render. */
+    search(placeholder: string, value: string): void {
+      const field = byAttribute(tree, 'placeholder', placeholder)
+      if (field === undefined) throw new Error(`no search field ${placeholder}`)
+      const onInput = field.props['onInput']
+      if (typeof onInput !== 'function') throw new Error('the search field has no input handler')
+      ;(onInput as (event: unknown) => void)({ currentTarget: { value } })
+      tree = render()
+    },
+    text(): string {
+      return textOf(tree).replace(/\s+/g, ' ')
+    },
+  }
+  return mounted
+}
 
 describe('the built browser half', () => {
   it('registers the sidebar row and the panel under one id', () => {
@@ -258,7 +353,6 @@ describe('the built browser half', () => {
       get: (service: string) => (service === 'locale' ? locale : undefined),
     }
     ;(exportsOfBundle.apply as (ctx: unknown) => void)(ctx)
-
     const panel = entries[1]!
     const injected = panel.options.inject?.() ?? {}
     // The face carries this plugin's own translator.
@@ -270,43 +364,32 @@ describe('the built browser half', () => {
     const brokenSeat = locale.bind('unknown-namespace')
     expect(brokenSeat('board')).toBe('board')
 
-    seed = { kind: 'ok', value: BODY }
-    const tree = (panel.component as (props: unknown) => unknown)({
-      ...injected,
-      // Present exactly as the shell composes it; the panel must ignore it.
-      t: brokenSeat,
-      useSessions: (selector: (state: unknown) => unknown) => selector(SESSIONS),
-    })
-    const text = textOf(tree).replace(/\s+/g, ' ')
+    const view = mount(BODY)
+    const text = view.text()
 
-    // Recovered copy replaces the host's parentheticals.
+    // Header and tabs.
     expect(text).toContain('Recovered swarm')
-    expect(text).toContain('Recovered')
+    expect(text).toContain('Live')
+    for (const label of ['Overview', 'Board', 'Members', 'Graph']) expect(text).toContain(label)
+    // The goal card carries the title and the task, and the recovered note says
+    // what the payload holds.
+    expect(text).toContain('Goal')
     expect(text).toContain('The original task text is gone after the reload.')
-    expect(text).toContain('Rebuilt from the subagent catalog after a reload')
+    expect(text).toContain('Rebuilt from the subagent catalog after a reload.')
+    expect(text).toContain('The board was rebuilt from the session log.')
     expect(text).not.toContain('(recovered swarm)')
     expect(text).not.toContain('(task text unavailable after reload)')
-    expect(text).not.toContain('(brief unavailable after reload')
-
-    // Body copy, member detail, board and delivery failures all resolve.
-    expect(text).toContain('No member is running')
-    expect(text).toContain('@parser')
-    expect(text).toContain('Worker')
-    expect(text).toContain('Waiting')
-    // The member's live activity is the primary line, before its standing brief.
+    // Running card: the tool it is in, then the member chip.
+    expect(text).toContain('Running 1')
     expect(text).toContain('Running swarm_read')
-    expect(text.indexOf('Running swarm_read')).toBeLessThan(text.indexOf('Goal'))
-    expect(text).toContain('Goal')
-    expect(text).toContain('This member was recovered after a reload')
-    expect(text).toContain('session child-1-')
-    expect(text).toContain('Board')
-    expect(text).toContain('Rebuilt from the session log')
-    // The rebuilt board is a view; the tools still read the record.
-    expect(text).toContain('still read the live record, not this rebuilt board')
-    expect(text).toContain('start the parser work')
-    expect(text).toContain('not delivered: @docs')
-    expect(text).toContain('NOT_CONTINUABLE')
-    expect(text).toContain('Updated')
+    expect(text).toContain('@parser')
+    // Progress: the one member posted once, so one of one tasks is done.
+    expect(text).toContain('1 of 1 tasks done')
+    expect(text).toContain('Up next · 0')
+    expect(text).toContain('Threads')
+    expect(text).toContain('The team')
+    expect(text).toContain('@lead')
+    expect(text).toContain('this conversation')
 
     // No dictionary key survived the render. Every key is camelCase, so any
     // camelCase token in the output is a leaked key; the single-word keys
@@ -315,73 +398,55 @@ describe('the built browser half', () => {
     expect(text.match(/\b[a-z]+(?:[A-Z][a-z]+)+\b/g)).toBeNull()
   })
 
-  it('renders the goal as a secondary inline label inside the brief', () => {
-    const locale = fakeLocale()
-    const entries: Array<{ options: SlotOptionsLike; component: unknown }> = []
-    const ctx = {
-      slots: {
-        inject: (_slot: string, factory: () => () => void) => factory(),
-        register: (options: SlotOptionsLike, component: unknown) => {
-          entries.push({ options, component })
-          return () => {}
-        },
-      },
-      effect: (run: () => void | (() => void)) => { run(); return () => {} },
-      get: (service: string) => (service === 'locale' ? locale : undefined),
-    }
-    ;(exportsOfBundle.apply as (ctx: unknown) => void)(ctx)
-    const injected = entries[1]?.options.inject?.() ?? {}
+  it('switches tabs from client state and keeps each tab\'s content', () => {
+    const view = mount(BODY)
+    expect(byClass(view.tree, 'sb-goalCard')).toBeDefined()
 
-    seed = { kind: 'ok', value: BODY }
-    const tree = (entries[1]!.component as (props: unknown) => unknown)({
-      ...injected,
-      t: locale.bind('unknown-namespace'),
-      useSessions: (selector: (state: unknown) => unknown) => selector(SESSIONS),
-    })
+    view.tab('board')
+    expect(byClass(view.tree, 'sb-goalCard')).toBeUndefined()
+    expect(byAttribute(view.tree, 'placeholder', 'Search posts')).toBeDefined()
+    // Newest first, with the "New" divider before it.
+    expect(view.text()).toContain('New')
+    expect(view.text()).toContain('and the docs')
+    expect(view.text()).toContain('not delivered: @docs')
+    // Inline code became a chip rather than punctuation.
+    expect(byClass(view.tree, 'sb-code')).toBeDefined()
+    expect(view.text()).toContain('parser')
 
-    const brief = byClass(tree, 'sb-brief')
-    expect(brief?.type).toBe('p')
-    // The label is a span inside the clamped brief paragraph, so it reads as one
-    // secondary line rather than a separate block.
-    const label = byClass(brief, 'sb-goal')
-    expect(label?.type).toBe('span')
-    expect(textOf(label)).toBe('Goal')
+    view.tab('members')
+    expect(byAttribute(view.tree, 'placeholder', 'Search members')).toBeDefined()
+    expect(view.text()).toContain('Active · 1')
+    expect(view.text()).toContain('Standing by · 0')
 
-    const feed = byClass(tree, 'sb-feed')
-    expect(feed?.type).toBe('ol')
-    expect(feed?.children.length).toBe(2)
-    // Newest first.
-    expect(textOf(feed?.children[0])).toContain('and the docs')
+    view.tab('graph')
+    expect(byClass(view.tree, 'sb-graph')).toBeDefined()
+    expect(view.text()).toContain('posts over')
+    expect(view.text()).toContain('Member posted')
+    expect(view.text()).toContain('Waiting on a post')
+
+    view.tab('overview')
+    expect(byClass(view.tree, 'sb-goalCard')).toBeDefined()
   })
 
-  /** Render the panel with one body and return its element tree. */
-  function render(body: SnapshotBody): unknown {
-    const locale = fakeLocale()
-    const entries: Array<{ options: SlotOptionsLike; component: unknown }> = []
-    const ctx = {
-      slots: {
-        inject: (_slot: string, factory: () => () => void) => factory(),
-        register: (options: SlotOptionsLike, component: unknown) => {
-          entries.push({ options, component })
-          return () => {}
-        },
-      },
-      effect: (run: () => void | (() => void)) => { run(); return () => {} },
-      get: (service: string) => (service === 'locale' ? locale : undefined),
-    }
-    ;(exportsOfBundle.apply as (ctx: unknown) => void)(ctx)
-    const injected = entries[1]?.options.inject?.() ?? {}
-    seed = { kind: 'ok', value: body }
-    return (entries[1]!.component as (props: unknown) => unknown)({
-      ...injected,
-      t: locale.bind('unknown-namespace'),
-      useSessions: (selector: (state: unknown) => unknown) => selector(SESSIONS),
-    })
-  }
+  it('filters the board and the member list locally', () => {
+    const view = mount(BODY)
+    view.tab('board')
+    view.search('Search posts', 'docs')
+    // Only the post that mentions docs survives.
+    expect(view.text()).toContain('and the docs')
+    expect(view.text()).not.toContain('start the parser work')
+    view.search('Search posts', 'nothing-matches-this')
+    expect(view.text()).toContain('No match')
 
-  /** The recovered fixture with every recovered detail present. */
-  function recoveredEverything(): SnapshotBody {
-    return {
+    view.tab('members')
+    view.search('Search members', 'parser')
+    expect(view.text()).toContain('@parser')
+    view.search('Search members', 'docs')
+    expect(view.text()).not.toContain('@parser')
+  })
+
+  it('says nothing was lost when the goals and the board both came back', () => {
+    const restored: SnapshotBody = {
       ...BODY,
       swarm: {
         ...BODY.swarm!,
@@ -393,12 +458,7 @@ describe('the built browser half', () => {
         })),
       },
     }
-  }
-
-  it('says nothing was lost when the goals and the board both came back', () => {
-    const tree = render(recoveredEverything())
-    const note = byClass(tree, 'sb-recovered')
-    // The note block is there and reads as recovered facts, not as a loss.
+    const note = byClass(mount(restored).tree, 'sb-recovered')
     expect(note?.type).toBe('div')
     const noteText = textOf(note)
     expect(noteText).toContain('Rebuilt from the subagent catalog after a reload.')
@@ -406,7 +466,6 @@ describe('the built browser half', () => {
     expect(noteText).toContain('The board was rebuilt from the session log.')
     expect(noteText).not.toContain('gone')
     expect(noteText).not.toContain('could not be recovered')
-    expect(textOf(tree)).not.toContain('briefs and the board history')
   })
 
   it('still says what is missing when neither the goals nor the board came back', () => {
@@ -419,12 +478,27 @@ describe('the built browser half', () => {
         members: BODY.swarm!.members.map(member => ({ ...member, briefFromSession: false, briefRecovered: true })),
       },
     }
-    const note = byClass(render(empty), 'sb-recovered')
+    const note = byClass(mount(empty).tree, 'sb-recovered')
     const noteText = textOf(note)
     expect(noteText).toContain('Rebuilt from the subagent catalog after a reload.')
     expect(noteText).toContain('One member goal could not be recovered.')
     expect(noteText).toContain('No board posts could be recovered from the session log.')
     expect(noteText).not.toContain('were recovered')
     expect(noteText).not.toContain('was rebuilt from the session log')
+  })
+
+  it('keeps the start hint for a conversation without a swarm', () => {
+    const empty: SnapshotBody = {
+      v: 1,
+      generatedAt: 1_700_000_000_000,
+      viewer: { sessionId: 'coordinator', role: 'outside' },
+      swarm: null,
+      trim: null,
+    }
+    const view = mount(empty)
+    expect(view.text()).toContain('No swarm in this conversation')
+    expect(view.text()).toContain('/swarm <task>')
+    // No tabs and no swarm chrome when there is nothing to show.
+    expect(byClass(view.tree, 'sb-tabs')).toBeUndefined()
   })
 })

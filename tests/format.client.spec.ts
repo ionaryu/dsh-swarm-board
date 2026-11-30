@@ -17,7 +17,6 @@ import {
   postHead,
   recoveredNotes,
   relativeTime,
-  runningLine,
   shortSession,
   statusChip,
   taskOf,
@@ -27,6 +26,9 @@ import { dictionaryTranslator, en, ko } from '../src/client/locales.ts'
 
 const EN = dictionaryTranslator(en)
 const KO = dictionaryTranslator(ko)
+
+/** A participant that never posted. */
+const NO_POSTS = { count: 0, lastAt: null, lastSeq: null, lastText: null } as const
 
 /** A swarm view with nothing in it, plus whatever a test overrides. */
 function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm {
@@ -40,7 +42,7 @@ function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm {
     recoveredTask: false,
     boardFromSession: false,
     createdAt: 1,
-    coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running' },
+    coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running', posts: NO_POSTS },
     board: { written: 0, heldFirst: 0, heldLast: 0, dropped: 0, limit: 200 },
     counts: {
       members: { total: 0, running: 0, waiting: 0, killed: 0, unknown: 0 },
@@ -109,6 +111,7 @@ describe('recovered copy', () => {
       briefRecovered: true,
       briefFromSession: false,
       current: null,
+      posts: NO_POSTS,
       createdAt: 1,
     }
     expect(briefOf(recovered, EN)).toBe('This member was recovered after a reload, so its brief is gone.')
@@ -153,6 +156,7 @@ describe('recovered notes', () => {
       briefRecovered: true,
       briefFromSession: false,
       current: null,
+      posts: NO_POSTS,
       createdAt: 1,
       ...overrides,
     }
@@ -247,18 +251,6 @@ describe('countsLine', () => {
   it('says so when no member exists yet', () => {
     expect(countsLine(swarmView(), EN)).toBe('No members yet · 0 posts')
     expect(countsLine(swarmView(), KO)).toBe('아직 멤버가 없습니다 · 게시물 0개')
-  })
-})
-
-describe('runningLine', () => {
-  it('lists the running members by name', () => {
-    expect(runningLine(swarmView({ running: ['parser', 'tests'] }), EN)).toBe('Running now: @parser, @tests')
-    expect(runningLine(swarmView({ running: ['parser'] }), KO)).toBe('실행 중: @parser')
-  })
-
-  it('says so when nothing runs', () => {
-    expect(runningLine(swarmView(), EN)).toBe('No member is running')
-    expect(runningLine(swarmView(), KO)).toBe('실행 중인 멤버가 없습니다')
   })
 })
 

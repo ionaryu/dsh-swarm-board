@@ -5,7 +5,8 @@
  * while it is hidden, and disposed with the component (which is itself mounted
  * only while this panel is the selected main panel). The panel names exactly
  * one conversation — the one the user is looking at — and never asks for a
- * list.
+ * list. The header, the tabs and every tab's own filter are client state; the
+ * data is always the host's payload.
  *
  * Every string comes from `props.translate`, the translator this plugin binds
  * for its own namespace. The panel deliberately does not read a synthesized
@@ -16,35 +17,21 @@
  */
 
 import { createElement as h, useEffect, useMemo, useState, type ReactElement } from 'react'
-import type { SnapshotBody, SnapshotMember, SnapshotPost, SnapshotSwarm, SnapshotTrim } from '../snapshot-types.ts'
+import type { SnapshotSwarm } from '../snapshot-types.ts'
 import { fetchSnapshot } from './api.ts'
 import type { UseSessions } from './context.ts'
-import {
-  activityLabelKey,
-  briefOf,
-  chipLabelKey,
-  clockTime,
-  countsLine,
-  currentLine,
-  deliveryFailure,
-  memberRoleKey,
-  memberStateKey,
-  postHead,
-  recoveredNotes,
-  relativeTime,
-  runningLine,
-  shortSession,
-  statusChip,
-  taskOf,
-  titleOf,
-} from './format.ts'
+import { chipLabelKey, statusChip, titleOf } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
 import { startPolling } from './poll.ts'
 import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts'
+import { boardView, footView, graphView, membersView, overviewView, type Chrome } from './views.ts'
 
 /** How often one visible panel re-reads the host. */
 export const POLL_INTERVAL_MS = 2_000
+
+/** The four tabs; which one is showing is client state. */
+export type PanelTab = 'overview' | 'board' | 'members' | 'graph'
 
 /** The panel's injected face. */
 export interface SwarmPanelInjected {
@@ -73,6 +60,14 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const scoped = mainView ?? stored
   const [state, setState] = useState<PanelState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
+  // Client state: the tab, the selected member, and each tab's own filter.
+  const [tab, setTab] = useState<PanelTab>('overview')
+  const [selected, setSelected] = useState<string | null>(null)
+  const [progressOpen, setProgressOpen] = useState(true)
+  const [postQuery, setPostQuery] = useState('')
+  const [failuresOnly, setFailuresOnly] = useState(false)
+  const [memberQuery, setMemberQuery] = useState('')
+  const [reveal, setReveal] = useState(0)
 
   useEffect(() => {
     // No conversation to ask about yet: wait for the shell to name one rather
@@ -104,13 +99,121 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   } else if (body.swarm === null) {
     nodes.push(emptyState(t))
   } else {
-    nodes.push(...swarmState(body, body.swarm, t))
+    const swarm = body.swarm
+    const chrome: Chrome = {
+      t,
+      now: body.generatedAt,
+      selected,
+      select: (name: string) => { setSelected(previous => (previous === name ? null : name)) },
+    }
+    nodes.push(
+      header(swarm, t),
+      tabs(swarm, tab, setTab, t),
+      body.trim === null
+        ? null
+        : h('p', { className: 'sb-note', key: 'trimmed' }, t('trimmed', {
+          posts: body.trim.droppedPosts,
+          text: body.trim.textChars,
+        })),
+      view(swarm, tab, chrome, {
+        progressOpen,
+        toggleProgress: () => { setProgressOpen(open => !open) },
+        board: {
+          query: postQuery,
+          setQuery: setPostQuery,
+          failuresOnly,
+          toggleFailures: () => { setFailuresOnly(active => !active) },
+        },
+        members: { query: memberQuery, setQuery: setMemberQuery },
+        graph: { reveal, setReveal },
+      }),
+    )
+    if (swarm.unreadable.length > 0) {
+      nodes.push(h('p', { className: 'sb-note', key: 'unreadable' }, t('unreadable', { count: swarm.unreadable.length })))
+      for (const branch of swarm.unreadable) {
+        nodes.push(h('p', { className: 'sb-note', key: `unreadable-${branch.sessionId}` },
+          `${branch.path === undefined ? branch.sessionId.slice(0, 8) : `@${branch.path}`} — ${branch.reason}`))
+      }
+    }
+    nodes.push(footView(body.generatedAt, t))
   }
   return h('section', {
     className: 'sb-panel',
     'data-panel': 'swarm-board',
     'aria-label': t('panel'),
   }, ...nodes)
+}
+
+/** Everything one tab needs beyond the payload and the chrome. */
+interface ViewState {
+  readonly progressOpen: boolean
+  readonly toggleProgress: () => void
+  readonly board: {
+    readonly query: string
+    readonly setQuery: (query: string) => void
+    readonly failuresOnly: boolean
+    readonly toggleFailures: () => void
+  }
+  readonly members: { readonly query: string; readonly setQuery: (query: string) => void }
+  readonly graph: { readonly reveal: number; readonly setReveal: (reveal: number) => void }
+}
+
+/** The tab body for one tab. */
+function view(swarm: SnapshotSwarm, tab: PanelTab, chrome: Chrome, state: ViewState): ReactElement {
+  switch (tab) {
+    case 'overview': return overviewView(swarm, chrome, state.progressOpen, state.toggleProgress)
+    case 'board': return boardView(swarm, chrome, state.board)
+    case 'members': return membersView(swarm, chrome, state.members)
+    case 'graph': return graphView(swarm, chrome, state.graph)
+  }
+}
+
+/** Title on the left, the live chip on the right. */
+function header(swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
+  const chip = statusChip(swarm)
+  const closed = swarm.status === 'closed'
+  const title = titleOf(swarm, t)
+  return h('header', { className: 'sb-head', key: 'head' },
+    h('h1', { className: 'sb-title', title }, title),
+    h('span', {
+      className: 'sb-liveChip',
+      'data-state': chip,
+      title: t(chipLabelKey(chip)),
+    },
+    h('span', { className: 'sb-liveDot', 'data-state': chip, 'aria-hidden': 'true' }),
+    closed ? t('statusClosed') : t('live'),
+    ),
+  )
+}
+
+/** The tab bar, with a count on the tabs that have one. */
+function tabs(
+  swarm: SnapshotSwarm,
+  tab: PanelTab,
+  setTab: (tab: PanelTab) => void,
+  t: SwarmTranslate,
+): ReactElement {
+  const entries: Array<{ tab: PanelTab; label: string; count?: number }> = [
+    { tab: 'overview', label: t('tabOverview') },
+    { tab: 'board', label: t('tabBoard'), count: swarm.counts.posts },
+    { tab: 'members', label: t('tabMembers'), count: swarm.counts.members.total },
+    { tab: 'graph', label: t('tabGraph') },
+  ]
+  return h('nav', { className: 'sb-tabs', role: 'tablist', key: 'tabs' },
+    ...entries.map(entry => h('button', {
+      className: 'sb-tab',
+      type: 'button',
+      role: 'tab',
+      key: entry.tab,
+      'data-tab': entry.tab,
+      'data-active': entry.tab === tab ? 'true' : undefined,
+      'aria-selected': entry.tab === tab ? 'true' : 'false',
+      onClick: () => { setTab(entry.tab) },
+    },
+    h('span', { className: 'sb-tabLabel' }, entry.label),
+    entry.count === undefined ? null : h('span', { className: 'sb-tabCount' }, String(entry.count)),
+    )),
+  )
 }
 
 /** Subscribe to the document becoming visible again. */
@@ -126,7 +229,7 @@ function subscribeVisibility(wake: () => void): () => void {
 /** The first-load state. */
 function loadingState(t: SwarmTranslate): ReactElement {
   return h('div', { className: 'sb-loading', key: 'loading' },
-    h('p', { className: 'sb-counts' }, t('loading')),
+    h('p', { className: 'sb-muted' }, t('loading')),
     h('div', { className: 'sb-skeleton', 'data-width': 'wide' }),
     h('div', { className: 'sb-skeleton', 'data-width': 'narrow' }),
     h('div', { className: 'sb-skeleton' }),
@@ -137,7 +240,7 @@ function loadingState(t: SwarmTranslate): ReactElement {
 function authState(t: SwarmTranslate): ReactElement {
   return h('div', { className: 'sb-emptyState', key: 'auth' },
     h('h1', { className: 'sb-title' }, t('authTitle')),
-    h('p', { className: 'sb-task' }, t('authBody')),
+    h('p', { className: 'sb-goalText' }, t('authBody')),
   )
 }
 
@@ -145,7 +248,7 @@ function authState(t: SwarmTranslate): ReactElement {
 function errorState(message: string, t: SwarmTranslate, retry: () => void): ReactElement {
   return h('div', { className: 'sb-emptyState', key: 'error' },
     h('h1', { className: 'sb-title' }, t('errorTitle')),
-    h('p', { className: 'sb-task' }, message),
+    h('p', { className: 'sb-goalText' }, message),
     h('button', { className: 'sb-button', type: 'button', onClick: retry }, t('retry')),
   )
 }
@@ -154,160 +257,6 @@ function errorState(message: string, t: SwarmTranslate, retry: () => void): Reac
 function emptyState(t: SwarmTranslate): ReactElement {
   return h('div', { className: 'sb-emptyState', key: 'empty' },
     h('h1', { className: 'sb-title' }, t('emptyTitle')),
-    h('p', { className: 'sb-task' }, t('emptyBody', { command: '/swarm <task>' })),
+    h('p', { className: 'sb-goalText' }, t('emptyBody', { command: '/swarm <task>' })),
   )
-}
-
-/** One live swarm: header, running line, members, board and footer. */
-function swarmState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate): unknown[] {
-  const chip = statusChip(swarm)
-  const title = titleOf(swarm, t)
-  const task = taskOf(swarm, t)
-  const now = body.generatedAt
-  const nodes: unknown[] = [
-    h('header', { className: 'sb-head', key: 'head' },
-      h('div', { className: 'sb-titleRow' },
-        h('h1', { className: 'sb-title', title }, title),
-        h('span', { className: 'sb-chip', 'data-status': chip }, t(chipLabelKey(chip))),
-      ),
-      // The recovered state is the chip plus these data-driven lines: each one
-      // states what the payload actually holds, so the note cannot claim a loss
-      // the panel contradicts.
-      swarm.recovered
-        ? h('div', { className: 'sb-recovered' },
-          ...recoveredNotes(swarm, t).map((line, index) => h('p', {
-            className: 'sb-recoveredLine',
-            key: `recovered-${String(index)}`,
-          }, line)))
-        : null,
-      h('p', { className: 'sb-task', title: task }, task),
-      h('p', { className: 'sb-counts' }, countsLine(swarm, t)),
-    ),
-    h('p', {
-      className: 'sb-running',
-      key: 'running',
-      'data-idle': swarm.running.length === 0 ? 'true' : undefined,
-    }, runningLine(swarm, t)),
-    body.trim === null ? null : trimNote(body.trim, t),
-    h('ul', { className: 'sb-members', key: 'members' },
-      coordinatorRow(swarm, t),
-      ...swarm.members.map(member => memberRow(member, now, t)),
-    ),
-    boardState(body, swarm, t),
-  ]
-  if (swarm.unreadable.length > 0) {
-    nodes.push(h('p', { className: 'sb-note', key: 'unreadable' }, t('unreadable', { count: swarm.unreadable.length })))
-    for (const branch of swarm.unreadable) {
-      nodes.push(h('p', { className: 'sb-note', key: `unreadable-${branch.sessionId}` },
-        `${branch.path === undefined ? shortSession(branch.sessionId) : `@${branch.path}`} — ${branch.reason}`))
-    }
-  }
-  nodes.push(footState(body, t))
-  return nodes
-}
-
-/** How much the byte budget cut out of this response. */
-function trimNote(trim: SnapshotTrim, t: SwarmTranslate): ReactElement {
-  return h('p', { className: 'sb-note', key: 'trimmed' }, t('trimmed', {
-    posts: trim.droppedPosts,
-    text: trim.textChars,
-  }))
-}
-
-/** The coordinator's own row, read from the conversation the reader is in. */
-function coordinatorRow(swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
-  return h('li', { className: 'sb-member', key: 'coordinator', 'data-state': swarm.coordinator.activity },
-    h('div', { className: 'sb-memberHead' },
-      h('span', { className: 'sb-name' }, `@${swarm.coordinator.name}`),
-      h('span', { className: 'sb-role' }, t('roleCoordinator')),
-      h('span', { className: 'sb-state', 'data-state': swarm.coordinator.activity },
-        t(activityLabelKey(swarm.coordinator.activity))),
-    ),
-    h('p', { className: 'sb-session', title: swarm.coordinator.sessionId }, t('thisConversation')),
-  )
-}
-
-/** One member: name, role, state, what it is doing now, its brief, its session. */
-function memberRow(member: SnapshotMember, now: number, t: SwarmTranslate): ReactElement {
-  const brief = briefOf(member, t)
-  const current = currentLine(member.current, now, t)
-  return h('li', { className: 'sb-member', key: member.name, 'data-state': member.state },
-    h('div', { className: 'sb-memberHead' },
-      h('span', { className: 'sb-name' }, `@${member.name}`),
-      h('span', { className: 'sb-role' }, t(memberRoleKey(member.role))),
-      h('span', {
-        className: 'sb-state',
-        'data-state': member.state,
-        'data-unknown': member.activity === 'unknown' ? 'true' : undefined,
-        title: member.activity === 'unknown' ? t('stateUnknown') : undefined,
-      }, t(memberStateKey(member.state))),
-    ),
-    // What the member is doing now is the row's primary line; its brief is
-    // standing context underneath.
-    current === undefined
-      ? null
-      : h('p', {
-        className: 'sb-current',
-        'data-kind': member.current?.kind,
-        title: member.current?.kind === 'message' ? member.current.snippet : undefined,
-      }, current),
-    h('p', {
-      className: 'sb-brief',
-      title: member.briefTruncated && !member.briefRecovered ? brief : undefined,
-    },
-    h('span', { className: 'sb-goal' }, t('goalLabel')),
-    ' ',
-    brief,
-    ),
-    h('p', { className: 'sb-session', title: member.sessionId }, t('session', { id: shortSession(member.sessionId) })),
-  )
-}
-
-/** The board: a feed card, newest post first, each with its failed deliveries. */
-function boardState(body: SnapshotBody, swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
-  const posts = [...swarm.posts].reverse()
-  const nodes: unknown[] = [h('h2', { className: 'sb-subhead', key: 'subhead' }, t('board'))]
-  if (swarm.boardFromSession) {
-    nodes.push(h('p', { className: 'sb-note', key: 'rebuilt' }, t('boardRebuilt')))
-    // The rebuilt board is a view of the log: the record the tools read is
-    // still empty, and saying so is cheaper than pretending the two agree.
-    nodes.push(h('p', { className: 'sb-note', key: 'rebuiltRecord' }, t('boardToolsRecord')))
-  }
-  if (swarm.board.dropped > 0) {
-    nodes.push(h('p', { className: 'sb-note', key: 'held' }, t('boardHeld', {
-      first: swarm.board.heldFirst,
-      last: swarm.board.heldLast,
-      written: swarm.board.written,
-    })))
-  }
-  if (posts.length === 0) {
-    nodes.push(h('p', { className: 'sb-empty', key: 'empty' }, t('boardEmpty')))
-  } else {
-    nodes.push(h('ol', { className: 'sb-feed', key: 'feed' },
-      ...posts.map(post => postRow(post, body.generatedAt, t))))
-  }
-  return h('section', { className: 'sb-board', key: 'board' }, ...nodes)
-}
-
-/** One board post. */
-function postRow(post: SnapshotPost, now: number, t: SwarmTranslate): ReactElement {
-  const head = postHead(post)
-  const failure = deliveryFailure(post, t)
-  const speaker = head.notice ? t('notice') : `@${head.speaker}`
-  return h('li', { className: 'sb-post', key: post.seq, 'data-notice': head.notice ? 'true' : undefined },
-    h('div', { className: 'sb-postHead' },
-      h('span', { className: 'sb-seq' }, head.seq),
-      h('span', { className: 'sb-speaker' }, speaker),
-      head.audience === undefined ? null : h('span', { className: 'sb-audience' }, `→ ${head.audience}`),
-      h('span', { className: 'sb-time' }, relativeTime(post.time, now, t)),
-    ),
-    h('p', { className: 'sb-text' }, post.text),
-    post.truncated ? h('p', { className: 'sb-note' }, t('postTruncated')) : null,
-    failure === undefined ? null : h('p', { className: 'sb-failure' }, failure),
-  )
-}
-
-/** When this body was read. */
-function footState(body: SnapshotBody, t: SwarmTranslate): ReactElement {
-  return h('footer', { className: 'sb-foot', key: 'foot' }, t('updated', { time: clockTime(body.generatedAt) }))
 }
