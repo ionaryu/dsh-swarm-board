@@ -1,6 +1,6 @@
 {
   "name": "dsh-swarm-board",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "description": "Adds a /swarm command and a live swarm panel: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
   "license": "MIT",
   "publishConfig": {

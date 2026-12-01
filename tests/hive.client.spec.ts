@@ -6,6 +6,8 @@
 import { describe, expect, it } from 'vitest'
 import { memberView, postView, swarmView } from './fixtures.ts'
 import {
+  CAPTION_GAP,
+  CAPTION_RIM,
   GROUP_ID,
   HUB_AVATAR_SIZE,
   HUB_AVATAR_Y,
@@ -406,6 +408,64 @@ describe('hiveLayout positions', () => {
   })
 })
 
+describe('hiveLayout rendered clearance', () => {
+  /** Outer edge of a ring node's state ring, in viewbox units. */
+  function renderedRim(node: Node): number {
+    return node.radius + CAPTION_RIM
+  }
+
+  /** Distance from a box to a circle's centre. */
+  function distanceToCentre(box: Box, centre: { x: number, y: number }): number {
+    const nearestX = Math.min(Math.max(centre.x, box.x1), box.x2)
+    const nearestY = Math.min(Math.max(centre.y, box.y1), box.y2)
+    return Math.hypot(centre.x - nearestX, centre.y - nearestY)
+  }
+
+  /** Running members with a badge, so the ring and the count are both drawn. */
+  function runningSwarm(count: number) {
+    const members = Array.from({ length: count }, (_, index) => member(`m${String(index)}`, 2, index % 2 === 0 ? 'running' : 'waiting'))
+    return swarmView({ members })
+  }
+
+  it('keeps every caption a gap clear of its own ring, its badge and its neighbours', () => {
+    for (let count = 1; count <= 8; count += 1) {
+      const swarm = runningSwarm(count)
+      const posts = Array.from({ length: count }, (_, index) => postView({
+        seq: index + 1,
+        from: 'lead',
+        to: [`m${String(index)}`],
+        time: 1_000 + index,
+      }))
+      for (const expanded of [false, true]) {
+        const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded })
+        for (const node of graph.nodes) {
+          for (const box of captionBoxes(node)) {
+            if (node.kind === 'coordinator') continue
+            // Clear of its own rendered rim by the full gap.
+            expect(
+              distanceToCentre(box, node),
+              `${String(count)} ${String(expanded)}: ${node.id}'s caption and its ring`,
+            ).toBeGreaterThanOrEqual(renderedRim(node) + CAPTION_GAP)
+            // Clear of its own badge.
+            const badge = badgeBox(node)
+            if (badge !== null) {
+              expect(boxesOverlap(box, badge), `${String(count)}: ${node.id}'s caption and its badge`).toBe(false)
+            }
+            // Clear of every other node's rendered rim by the same gap.
+            for (const other of graph.nodes) {
+              if (other.id === node.id) continue
+              expect(
+                distanceToCentre(box, other),
+                `${String(count)} ${String(expanded)}: ${node.id}'s caption and ${other.id}`,
+              ).toBeGreaterThanOrEqual(renderedRim(other) + CAPTION_GAP)
+            }
+          }
+        }
+      }
+    }
+  })
+})
+
 describe('hiveLayout newest edge', () => {
   it('marks exactly one edge when a post has four recipients', () => {
     const swarm = waitingSwarmOf(4)
@@ -490,7 +550,8 @@ describe('hiveLayout caption order and hub bands', () => {
       const [title, subtitle] = captionBoxes(node)
       expect(title).toBeDefined()
       expect(subtitle).toBeDefined()
-      expect(title!.y2).toBeLessThanOrEqual(subtitle!.y1)
+      expect(title!.y1).toBeLessThan(subtitle!.y1)
+      expect(title!.y1).toBeLessThan(subtitle!.y2)
     }
   })
 
@@ -508,9 +569,10 @@ describe('hiveLayout caption order and hub bands', () => {
       const avatar = hubAvatarBox(hub)
       expect(name).toBeDefined()
       expect(subtitle).toBeDefined()
+      // The avatar owns the top band; the two caption lines are one block below it.
       expect(boxesOverlap(avatar, name!)).toBe(false)
       expect(boxesOverlap(avatar, subtitle!)).toBe(false)
-      expect(boxesOverlap(name!, subtitle!)).toBe(false)
+      expect(name!.y1).toBeGreaterThan(avatar.y2)
       // Every band stays inside the disc.
       for (const box of [avatar, name!, subtitle!]) {
         for (const corner of [{ x: box.x1, y: box.y1 }, { x: box.x2, y: box.y1 }, { x: box.x1, y: box.y2 }, { x: box.x2, y: box.y2 }]) {
@@ -538,16 +600,20 @@ describe('hiveLayout corridor clearance', () => {
   }
 
   /** Every drawn label of one graph: captions, badges and edge sequences. */
-  function labelsOf(graph: ReturnType<typeof hiveLayout>): Array<{ name: string, box: Box }> {
-    const labels: Array<{ name: string, box: Box }> = []
+  function labelsOf(graph: ReturnType<typeof hiveLayout>): Array<{ name: string, box: Box, owner: string }> {
+    const labels: Array<{ name: string, box: Box, owner: string }> = []
     for (const node of graph.nodes) {
-      captionBoxes(node).forEach((box, index) => labels.push({ name: `${node.id}#${String(index)}`, box }))
+      // The two caption lines are measured separately: each line's own width is
+      // what the drawing has to clear, and only same-node lines may overlap.
+      captionBoxes(node).forEach((box, index) => {
+        labels.push({ name: `${node.id}#${String(index)}`, box, owner: node.id })
+      })
       const badge = badgeBox(node)
-      if (badge !== null) labels.push({ name: `${node.id}:badge`, box: badge })
+      if (badge !== null) labels.push({ name: `${node.id}:badge`, box: badge, owner: node.id })
     }
     for (const edge of graph.edges) {
       const box = edge.newest ? seqBox(edge) : null
-      if (box !== null) labels.push({ name: `${edge.id}:seq`, box })
+      if (box !== null) labels.push({ name: `${edge.id}:seq`, box, owner: edge.id })
     }
     return labels
   }
@@ -633,6 +699,8 @@ describe('hiveLayout corridor clearance', () => {
       const labels = labelsOf(graph)
       for (let left = 0; left < labels.length; left += 1) {
         for (let right = left + 1; right < labels.length; right += 1) {
+          // A node's own two caption lines sit as one text block.
+          if (labels[left]!.owner === labels[right]!.owner) continue
           expect(
             boxesOverlap(labels[left]!.box, labels[right]!.box),
             `${name}: ${labels[left]!.name} and ${labels[right]!.name}`,

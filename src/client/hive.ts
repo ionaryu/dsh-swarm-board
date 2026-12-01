@@ -35,7 +35,7 @@ export const HUB_AVATAR_SIZE = 22
 /** Centre of the hub's avatar band, relative to the node centre. */
 export const HUB_AVATAR_Y = -18
 /** Baseline of the hub's name band. */
-export const HUB_NAME_Y = 7
+export const HUB_NAME_Y = 9
 /** Baseline of the hub's subtitle band. */
 export const HUB_SUBTITLE_Y = 22
 /** Characters the hub's two caption lines may use inside its disc. */
@@ -193,6 +193,73 @@ export interface HiveInput {
   readonly height?: number
 }
 
+/** Outer edge of a node's state ring, measured from the circle's radius. */
+export const CAPTION_RIM = 6
+/** Clear space between that rim and a caption's box. */
+export const CAPTION_GAP = 6
+/** How far a caption's box reaches above its baseline (rendered ascent). */
+export const CAPTION_TEXT_TOP = 14
+/** How far a caption's box reaches below its baseline (rendered descender). */
+export const CAPTION_TEXT_BOTTOM = 3
+/** Baseline-to-baseline distance inside one caption. */
+export const CAPTION_LINE = 13
+
+/** The caption bands of one node, in box space. */
+export interface CaptionBands {
+  /** Top and bottom of the title's box. */
+  readonly title: { readonly top: number, readonly bottom: number }
+  /** Top and bottom of the subtitle's box. */
+  readonly subtitle: { readonly top: number, readonly bottom: number }
+  /** Baseline of the title. */
+  readonly name: number
+  /** Baseline of the subtitle. */
+  readonly subtitleBaseline: number
+}
+
+/**
+ * The caption bands of one node, in box space.
+ *
+ * The first band starts a rim and a gap clear of the circle's *rendered* edge —
+ * radius plus the state ring's stroke — so the title box never sits on the ring
+ * no matter what the text's ascent is.
+ * @param side - where the caption sits relative to its circle.
+ * @param radius - the circle's radius, without its ring.
+ * @returns the two bands and their baselines.
+ */
+export function captionBands(side: 'above' | 'below' | 'inside', radius: number): CaptionBands {
+  if (side === 'inside') {
+    return {
+      title: { top: HUB_NAME_Y - CAPTION_TEXT_TOP, bottom: HUB_NAME_Y + CAPTION_TEXT_BOTTOM },
+      subtitle: { top: HUB_SUBTITLE_Y - CAPTION_TEXT_TOP, bottom: HUB_SUBTITLE_Y + CAPTION_TEXT_BOTTOM },
+      name: HUB_NAME_Y,
+      subtitleBaseline: HUB_SUBTITLE_Y,
+    }
+  }
+  const edge = radius + CAPTION_RIM + CAPTION_GAP
+  const height = CAPTION_TEXT_TOP + CAPTION_TEXT_BOTTOM
+  if (side === 'above') {
+    // Title on top, so its baseline is the farther one.
+    const subtitleBottom = -edge
+    const subtitleBaseline = subtitleBottom - CAPTION_TEXT_BOTTOM
+    const titleBaseline = subtitleBaseline - CAPTION_LINE
+    return {
+      title: { top: titleBaseline - CAPTION_TEXT_TOP, bottom: titleBaseline + CAPTION_TEXT_BOTTOM },
+      subtitle: { top: subtitleBottom - height, bottom: subtitleBottom },
+      name: titleBaseline,
+      subtitleBaseline,
+    }
+  }
+  const titleTop = edge
+  const name = titleTop + CAPTION_TEXT_TOP
+  const subtitleBaseline = name + CAPTION_LINE
+  return {
+    title: { top: titleTop, bottom: titleTop + height },
+    subtitle: { top: subtitleBaseline - CAPTION_TEXT_TOP, bottom: subtitleBaseline + CAPTION_TEXT_BOTTOM },
+    name,
+    subtitleBaseline,
+  }
+}
+
 /** Which caption line a side's band holds first, from the outside inward. */
 export interface CaptionBand {
   /** Baseline of the title line. */
@@ -262,9 +329,8 @@ export function edgeStyle(input: EdgeStyleInput): HiveEdgeStyle {
  * @returns the two baselines, relative to the node centre.
  */
 export function captionBaselines(side: 'above' | 'below' | 'inside', radius: number): CaptionBand {
-  if (side === 'inside') return { name: HUB_NAME_Y, subtitle: HUB_SUBTITLE_Y }
-  if (side === 'above') return { name: -(radius + 23), subtitle: -(radius + 10) }
-  return { name: radius + 15, subtitle: radius + 26 }
+  const bands = captionBands(side, radius)
+  return { name: bands.name, subtitle: bands.subtitleBaseline }
 }
 
 /**
@@ -274,18 +340,18 @@ export function captionBaselines(side: 'above' | 'below' | 'inside', radius: num
  * subtitle has no budget.
  */
 export function captionBoxes(node: HiveNode): Array<{ x1: number, y1: number, x2: number, y2: number }> {
-  const band = captionBaselines(node.labelSide, node.radius)
-  const line = (chars: number, baseline: number) => {
+  const bands = captionBands(node.labelSide, node.radius)
+  const line = (chars: number, band: { top: number, bottom: number }) => {
     const width = Math.max(36, chars * CHAR_WIDTH)
     const anchorX = node.x + node.captionX
     const x1 = node.captionAnchor === 'middle'
       ? anchorX - width / 2
       : node.captionAnchor === 'start' ? anchorX : anchorX - width
-    return { x1, y1: node.y + baseline - 8, x2: x1 + width, y2: node.y + baseline + 2 }
+    return { x1, y1: node.y + band.top, x2: x1 + width, y2: node.y + band.bottom }
   }
   const title = node.kind === 'group' ? 9 : node.name.length + 1
-  const boxes = [line(Math.min(title, node.nameChars), band.name)]
-  if (node.labelChars > 0) boxes.push(line(node.labelChars, band.subtitle))
+  const boxes = [line(Math.min(title, node.nameChars), bands.title)]
+  if (node.labelChars > 0) boxes.push(line(node.labelChars, bands.subtitle))
   return boxes
 }
 
@@ -519,8 +585,13 @@ function badgeAt(
     return { x: round(node.radius * 0.55), y: round(-node.radius * 0.55) }
   }
   const outward = Math.atan2(node.y - centerY, node.x - centerX)
-  // The caption occupies the outward side, so the badge turns off it.
-  const angle = outward + (node.labelSide === 'above' ? -1 : 1) * (Math.PI / 3)
+  // The badge sits tangentially, on the half of the circle the caption does not
+  // own: above the circle for a caption below it, and the other way round. That
+  // keeps it out of the caption's band without putting it in the corridor.
+  const wanted = node.labelSide === 'above' ? 1 : -1
+  const candidates = [outward + Math.PI / 2, outward - Math.PI / 2]
+  const angle = candidates.find(candidate => Math.sign(round(Math.sin(candidate) * 10)) === wanted)
+    ?? candidates[0]!
   const distance = node.radius + BADGE_GAP
   return {
     x: round(Math.cos(angle) * distance),
@@ -534,9 +605,11 @@ function badgeAt(
  * @returns the band's top and bottom offsets.
  */
 function captionBand(node: UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' }): { top: number, bottom: number } {
-  if (node.labelSide === 'inside') return { top: HUB_NAME_Y - 8, bottom: HUB_SUBTITLE_Y + 2 }
-  const band = captionBaselines(node.labelSide, node.radius)
-  return { top: Math.min(band.name, band.subtitle) - 8, bottom: Math.max(band.name, band.subtitle) + 2 }
+  const bands = captionBands(node.labelSide, node.radius)
+  return {
+    top: Math.min(bands.title.top, bands.subtitle.top),
+    bottom: Math.max(bands.title.bottom, bands.subtitle.bottom),
+  }
 }
 
 /** Sample points along a quadratic, which is what a reader sees. */
@@ -561,8 +634,6 @@ interface CaptionPlacement {
   readonly captionAnchor: 'start' | 'middle' | 'end'
 }
 
-/** Gap between a side caption and its circle's rim, in viewbox units. */
-const CAPTION_SIDE_GAP = 8
 /** Characters a caption keeps when its full budget would touch something. */
 const CAPTION_NARROW_CHARS = 8
 
@@ -603,7 +674,7 @@ function chooseCaption(
   const candidates: CaptionPlacement[] = []
   if (onSide) {
     const right = node.x >= centerX
-    const offset = (right ? 1 : -1) * (node.radius + CAPTION_SIDE_GAP)
+    const offset = (right ? 1 : -1) * (node.radius + CAPTION_RIM + CAPTION_GAP)
     const anchorX = node.x + offset
     const room = right ? width - 6 - anchorX : anchorX - 6
     const chars = Math.min(SUBTITLE_MAX_CHARS, Math.floor(room / CHAR_WIDTH))
@@ -653,14 +724,14 @@ function chooseCaption(
 function boxHitsOwnCircle(box: { x1: number, y1: number, x2: number, y2: number }, node: UnmeasuredNode): boolean {
   const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
   const nearestY = Math.min(Math.max(node.y, box.y1), box.y2)
-  return Math.hypot(node.x - nearestX, node.y - nearestY) < node.radius + 5
+  return Math.hypot(node.x - nearestX, node.y - nearestY) < node.radius + CAPTION_RIM + CAPTION_GAP
 }
 
 /** Whether a box touches another node's drawn circle. */
 function circleHits(box: { x1: number, y1: number, x2: number, y2: number }, node: UnmeasuredNode): boolean {
   const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
   const nearestY = Math.min(Math.max(node.y, box.y1), box.y2)
-  return Math.hypot(node.x - nearestX, node.y - nearestY) < node.radius + 5
+  return Math.hypot(node.x - nearestX, node.y - nearestY) < node.radius + CAPTION_RIM + CAPTION_GAP
 }
 
 /** Whether a sampling point is inside one box, with a stroke's worth of margin. */
@@ -693,7 +764,8 @@ function labelCharsFor(
   for (const other of others) {
     if (other.id === node.id) continue
     const dy = other.y - node.y
-    const radius = other.radius + 5
+    // A caption clears the other circle's rendered rim by the whole gap.
+    const radius = other.radius + CAPTION_RIM + CAPTION_GAP
     // Two captions on the same line share the space between their nodes.
     const otherBand = captionBand(other)
     const bandOverlap = !(other.y + otherBand.bottom < node.y + bandTop || other.y + otherBand.top > node.y + bandBottom)
@@ -702,7 +774,7 @@ function labelCharsFor(
     // Vertical distance from that circle's centre to the caption band.
     const gap = dy < bandTop ? bandTop - dy : dy - bandBottom
     const reach = Math.sqrt(Math.max(0, radius * radius - gap * gap))
-    half = Math.min(half, Math.abs(other.x - node.x) - reach - 4)
+    half = Math.min(half, Math.abs(other.x - node.x) - reach)
   }
   const budget = half === Number.POSITIVE_INFINITY ? SUBTITLE_MAX_CHARS : Math.floor((half * 2) / CHAR_WIDTH)
   if (budget < 6) return 0
