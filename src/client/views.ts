@@ -39,7 +39,7 @@ import {
   titleOf,
 } from './format.ts'
 import { graphLayout, spanLabel } from './graph.ts'
-import { buildSwarmModel, tasksEdges, type TasksNode } from './graph/tasks-model.ts'
+import { buildSwarmModel, tasksEdges, type TasksFoldNode, type TasksNode } from './graph/tasks-model.ts'
 import { layoutTasksGraph } from './graph/tasks-graph-layout.ts'
 import { TasksGraph } from './graph/TasksGraph.tsx'
 import { cardStatus, tickerLine } from './live.ts'
@@ -578,6 +578,7 @@ function hiveBody(
         ? t('hiveGroupTitle', { count: node.count })
         : node.depth === 0 ? t('cardMainAgent') : t(memberRoleKey(node.role ?? 'worker')),
       chipOf: () => undefined,
+      foldMeta: node => foldRollup(node, t),
       foldLabel: t('cardExpand'),
       expandLabel: t('cardExpand'),
       collapseLabel: t('cardCollapse'),
@@ -605,6 +606,22 @@ function hiveBody(
     selectedMember === undefined ? null : selectionCard(selectedMember, chrome),
   )
 }
+/**
+ * The fold card's second line: the dominant role, then how many others.
+ * @param node - the fold aggregate.
+ * @param t - translate function.
+ * @returns a line such as "Worker / Worker +4".
+ */
+function foldRollup(node: TasksFoldNode, t: SwarmTranslate): string {
+  const first = node.roles[0]
+  if (first === undefined) return ''
+  // The reference reads "5 waiting" then "worker / worker +4": the +N counts the
+  // rest of the group beside the member the dominant role names.
+  const others = node.count - 1
+  const role = t(memberRoleKey(first.role))
+  return `${role} / ${t('hiveGroupRoles', { role, count: others })}`
+}
+
 /** The card under the hive for the member the user picked. */
 function selectionCard(member: SnapshotMember, chrome: Chrome): ReactElement {
   const { t } = chrome

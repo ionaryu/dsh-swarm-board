@@ -470,6 +470,39 @@ const CSS = `
   overflow: auto;
   padding-bottom: 4px;
 }
+/* The fold card's action row: their bar reserves a 16px icon cell, so a worded
+   action escaped the card's right edge. The row takes the bar's free width,
+   clamps its label, and pins the chevron inside the bar's own padding. */
+.sb-hiveScroll .sbx_cardBar > .sb-foldAction {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-state-business-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sb-hiveScroll .sb-foldLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-hiveScroll .sb-foldChevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+.sb-hiveScroll .sbx_cardBar > * {
+  min-width: 0;
+}
 .sb-hiveScroll .sbx_graphView {
   flex: 1;
   min-height: 0;

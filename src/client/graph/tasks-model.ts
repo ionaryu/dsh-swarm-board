@@ -20,6 +20,19 @@ import type { SnapshotMember, SnapshotRole, SnapshotSwarm } from '../../snapshot
 /** Display state of one agent node (drives the dot and the fold candidacy). */
 export type TasksNodeState = 'running' | 'idle' | 'done' | 'error'
 
+/**
+ * Count the roles of one aggregate, the most common first.
+ * @param members - the members folded into the aggregate.
+ * @returns one entry per role, ties broken by role name.
+ */
+function roleCounts(members: readonly SnapshotMember[]): Array<{ readonly role: SnapshotRole, readonly count: number }> {
+  const counts = new Map<SnapshotRole, number>()
+  for (const member of members) counts.set(member.role, (counts.get(member.role) ?? 0) + 1)
+  return [...counts.entries()]
+    .map(([role, count]) => ({ role, count }))
+    .sort((left, right) => right.count - left.count || left.role.localeCompare(right.role))
+}
+
 /** One agent card: the hub, a member, or a participant the board knows. */
 export interface TasksAgentNode {
   kind: 'agent'
@@ -67,6 +80,8 @@ export interface TasksFoldNode {
   memberIds: string[]
   /** Up to two label previews for the collapsed subtitle. */
   previews: string[]
+  /** The roles inside the aggregate, the most common first. */
+  roles: Array<{ readonly role: SnapshotRole, readonly count: number }>
 }
 
 /** One node of the graph. */
@@ -168,6 +183,7 @@ export function buildSwarmModel(input: SwarmModelInput): TasksNode[] {
       errorCount: 0,
       memberIds: folded.map(member => member.name),
       previews: folded.slice(0, 2).map(member => `@${member.name}`),
+      roles: roleCounts(folded),
     })
   }
   return nodes

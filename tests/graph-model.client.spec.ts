@@ -83,6 +83,24 @@ describe('buildSwarmModel', () => {
     expect(fold.previews).toEqual(['@one', '@two'])
   })
 
+  it('carries the role counts behind the fold card\'s second line', () => {
+    // Four workers and one verifier: the dominant role leads, and the count is
+    // the whole group.
+    const members = [
+      member('w1'), member('w2'), member('w3'), member('w4'),
+      memberView({ name: 'v1', role: 'verifier', state: 'waiting' }),
+    ]
+    const model = modelOf(members)
+    const fold = model[1]!
+    expect(fold.kind).toBe('fold')
+    if (fold.kind !== 'fold') throw new Error('fold expected')
+    expect(fold.count).toBe(5)
+    expect(fold.roles).toEqual([
+      { role: 'worker', count: 4 },
+      { role: 'verifier', count: 1 },
+    ])
+  })
+
   it('keeps the fold threshold and expands back to individual nodes', () => {
     expect(FOLD_IDLE_MIN).toBe(3)
     const two = modelOf(['one', 'two'].map(name => member(name)))

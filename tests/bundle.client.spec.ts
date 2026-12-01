@@ -819,9 +819,15 @@ describe('the built browser half', () => {
     expect(group?.props['aria-expanded']).toBe(false)
     expect(view.text()).toContain('3 waiting')
     expect(byAttribute(view.tree, 'data-node', 'fold:idle:lead')).toBeDefined()
-    // The card's footer is the expand control, with its chevron.
+    // The card's footer is the expand control, with its chevron inside it.
     expect(view.text()).toContain('Expand')
-    expect(byClass(view.tree, 'sbx_barFold')).toBeDefined()
+    const foldAction = byClass(view.tree, 'sb-foldAction')
+    expect(foldAction).toBeDefined()
+    expect(textOf(foldAction)).toContain('Expand')
+    expect(textOf(byClass(view.tree, 'sb-foldChevron'))).toBe('▾')
+    // The chip names the count and the second line the role rollup.
+    expect(view.text()).toContain('3 waiting')
+    expect(view.text()).toContain('Worker / Worker +2')
     // Only the group and the coordinator are drawn.
     expect(allByClass(view.tree, 'sbx_node')).toHaveLength(2)
 

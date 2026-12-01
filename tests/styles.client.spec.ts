@@ -88,6 +88,19 @@ describe('ensureStyles', () => {
     expect(sheet).not.toContain('.sbx_graphView { height')
   })
 
+  it('keeps the fold footer inside the card', () => {
+    const doc = installDocument()
+    ensureStyles()
+    const sheet = doc.nodes.find(node => node.textContent.includes('.sb-foldAction'))?.textContent ?? ''
+    // The action takes the bar's free width instead of the 16px icon cell.
+    expect(sheet).toMatch(/\.sbx_cardBar > \.sb-foldAction \{[^}]*flex: 1;/)
+    expect(sheet).toMatch(/\.sbx_cardBar > \.sb-foldAction \{[^}]*min-width: 0;/)
+    // The label clamps, and the chevron is pinned inside the bar's padding.
+    expect(sheet).toMatch(/\.sb-foldLabel \{[^}]*text-overflow: ellipsis;/)
+    expect(sheet).toMatch(/\.sb-foldChevron \{[^}]*margin-left: auto;/)
+    expect(sheet).toMatch(/\.sbx_cardBar > \* \{[^}]*min-width: 0;/)
+  })
+
   it('is idempotent, so a reload cannot duplicate the sheets', () => {
     const doc = installDocument()
     ensureStyles()

@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CardBar, CardTop, cx } from './tasks-card.tsx'
 import { styles } from './styles.ts'
-import type { TasksAgentNode, TasksEdge, TasksNode } from './tasks-model.ts'
+import type { TasksAgentNode, TasksEdge, TasksFoldNode, TasksNode } from './tasks-model.ts'
 import { GRAPH_FIT_MIN_SCALE, GRAPH_NODE_H, GRAPH_NODE_W, GRAPH_PAD, type GraphBox, type GraphLayout } from './tasks-graph-layout.ts'
 import { fitTransform, type ViewTransform } from './tasks-view-glide.ts'
 
@@ -72,6 +72,11 @@ export interface TasksGraphProps {
   readonly foldLabel: string
   readonly expandLabel: string
   readonly collapseLabel: string
+  /**
+   * The fold card's second line: the role rollup of the members it stands in
+   * for. Their card expects a meta line there, so the panel supplies it.
+   */
+  readonly foldMeta: (node: TasksFoldNode) => string
   /** Whether the waiting group is open (the fold card is hidden then). */
   readonly expanded: boolean
   /** Cards new in this payload, so only they play the entrance. */
@@ -206,7 +211,7 @@ function NodeCard(node: TasksNode, props: TasksGraphProps, box: GraphBox): React
         badge={props.badgeOf(node)}
         chip={props.chipOf(node)}
         depth={node.depth}
-        name={agent?.label ?? ''}
+        name={agent?.label ?? (node.kind === 'fold' ? props.foldMeta(node) : '')}
         body={agent?.body}
         extraClass={node.kind === 'fold' ? styles.cardNamePlain : undefined}
       />
@@ -215,14 +220,14 @@ function NodeCard(node: TasksNode, props: TasksGraphProps, box: GraphBox): React
           ? (
             <button
               type="button"
-              className={cx(styles.barFold)}
+              className="sb-foldAction"
               onClick={(event: { stopPropagation?: () => void }) => {
                 event.stopPropagation?.()
                 props.onToggleFold()
               }}
             >
-              {props.expanded ? props.collapseLabel : props.expandLabel}
-              <span className={styles.barFoldGlyph} aria-hidden="true">{props.expanded ? '▴' : '▾'}</span>
+              <span className="sb-foldLabel">{props.expanded ? props.collapseLabel : props.expandLabel}</span>
+              <span className="sb-foldChevron" aria-hidden="true">{props.expanded ? '▴' : '▾'}</span>
             </button>
             )
           : undefined}
