@@ -849,6 +849,48 @@ describe('the built browser half', () => {
     expect(entering(afterJoin)).toEqual(['beta'])
   })
 
+  it('animates the first paint and a new participant, never a settled card', () => {
+    const body = BODY
+    const view = mount(body)
+    /** The cards with the entrance flag, plus their settled state. */
+    const cards = (tree: unknown): Array<Record<string, unknown>> =>
+      allByClass(tree, 'sbx_node').map(card => card.props)
+
+    const first = cards(view.first)
+    // The first paint draws every card in.
+    expect(first.length).toBeGreaterThan(0)
+    expect(first.every(props => props['data-enter'] === 'true')).toBe(true)
+    expect(first.every(props => props['data-settled'] === undefined)).toBe(true)
+
+    // The next poll of the same payload settles them: no entrance, and the
+    // settled flag is what keeps the vendored mount animation from replaying.
+    const settled = cards(view.tree)
+    expect(settled.every(props => props['data-enter'] === undefined)).toBe(true)
+    expect(settled.every(props => props['data-settled'] === 'true')).toBe(true)
+    expect(settled.every(props => (props['style'] as Record<string, unknown>)['animationDelay'] === '0s')).toBe(true)
+
+    // A participant the previous payload did not carry animates on its own.
+    const swarm = body.swarm!
+    const joined: SnapshotBody = {
+      ...body,
+      swarm: {
+        ...swarm,
+        members: [...swarm.members, {
+          ...swarm.members[0]!,
+          name: 'beta',
+          sessionId: 'child-beta',
+          state: 'running' as const,
+          posts: { count: 2, lastAt: 1_700_000_000_000, lastSeq: 2, lastText: 'hi' },
+        }],
+      },
+    }
+    const afterJoin = cards(view.setBody(joined))
+    const entering = afterJoin.filter(props => props['data-enter'] === 'true')
+    expect(entering.map(props => props['data-node'])).toEqual(['beta'])
+    // Every other card stays settled.
+    expect(afterJoin.filter(props => props['data-settled'] === 'true')).toHaveLength(afterJoin.length - 1)
+  })
+
   it('rings the card the user selected and opens its session from the card under the hive', () => {
     const view = mount(BODY)
     const card = byAttribute(view.tree, 'data-node', 'parser', false, 'onClick')

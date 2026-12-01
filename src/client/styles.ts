@@ -713,6 +713,28 @@ const CSS = `
 }
 .sb-skeleton[data-width='wide'] { width: 60%; }
 .sb-skeleton[data-width='narrow'] { width: 35%; }
+
+/* ── The vendored card's entrance ───────────────────────────────────────────
+   Their sheet animates every card on mount with dsh-card-in 300ms backwards.
+   This panel re-renders on every poll, so a settled card may never hold that
+   animation: it would sit on the keyframe's first frame, opacity 0. Only a
+   participant this payload did not draw before plays the entrance. */
+.sb-hiveScroll .sbx_node[data-settled='true'] {
+  animation: none;
+  animation-delay: 0s;
+  opacity: 1;
+}
+.sb-hiveScroll .sbx_node[data-enter='true'] {
+  animation: dsh-card-in 300ms cubic-bezier(0.2, 0.9, 0.25, 1.06) backwards;
+  animation-delay: 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-hiveScroll .sbx_node,
+  .sb-hiveScroll .sbx_node[data-enter='true'] {
+    animation: none;
+    opacity: 1;
+  }
+}
 `
 
 /** The vendored graph's own sheet, injected beside the panel's. */

@@ -211,17 +211,24 @@ export function drawnCardIds(swarm: SnapshotSwarm, expanded: boolean): string[] 
 
 /**
  * Cards whose participant is new since the payload that was on screen.
+ *
+ * The entrance is a mount-only decoration in the vendored card: a panel that
+ * re-renders on every poll must decide this itself, or every poll replays the
+ * animation and the settled picture flickers back to its first frame.
  * @param previous - the ids drawn last, or null on first paint.
  * @param current - the ids to draw now.
  * @returns the ids that should play the entrance.
  */
-export function newParticipants(
+export function enteredNodes(
   previous: readonly string[] | null,
   current: readonly string[],
 ): ReadonlySet<string> {
   const before = new Set(previous ?? [])
   return new Set(current.filter(id => !before.has(id)))
 }
+
+/** The same rule, under the name the edge motion used first. */
+export const newParticipants = enteredNodes
 
 /**
  * The subtitle under one node.

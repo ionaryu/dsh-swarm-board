@@ -127,8 +127,18 @@ function NodeCard(node: TasksNode, props: TasksGraphProps, box: GraphBox): React
       data-state={agent?.state ?? 'idle'}
       data-selected={props.selected === node.id ? 'true' : undefined}
       data-enter={props.entering.has(node.id) ? 'true' : undefined}
+      // A settled card must never hold the entrance's first frame: the panel
+      // re-renders on every poll, so the flag states the decision explicitly.
+      data-settled={props.entering.has(node.id) ? undefined : 'true'}
       data-depth={String(node.depth)}
-      style={{ left: `${String(box.x)}px`, top: `${String(box.y)}px`, width: `${String(box.w)}px`, height: `${String(box.h)}px` }}
+      style={{
+        left: `${String(box.x)}px`,
+        top: `${String(box.y)}px`,
+        width: `${String(box.w)}px`,
+        height: `${String(box.h)}px`,
+        // A settled card has no delay to sit behind, so nothing hides it.
+        animationDelay: props.entering.has(node.id) ? undefined : '0s',
+      }}
       role={interactive || node.kind === 'fold' ? 'button' : 'group'}
       tabIndex={interactive || node.kind === 'fold' ? 0 : -1}
       aria-label={agent?.label ?? props.badgeOf(node)}

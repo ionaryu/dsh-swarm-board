@@ -62,10 +62,11 @@ describe('ensureStyles', () => {
     expect(ids.length).toBe(2)
     expect(doc.nodes.map(node => node.id)).toEqual(ids)
     // The regression: a sheet carrying no `.sbx_` rule is the bug.
-    const graphSheet = doc.nodes.find(node => node.textContent.includes('.sbx_'))
+    const graphSheet = doc.nodes.find(node => node.id === ids[1])
     expect(graphSheet).toBeDefined()
     expect(graphSheet?.textContent).toContain('.sbx_node')
     expect(graphSheet?.textContent).toContain('.sbx_canvas')
+    expect(graphSheet?.textContent).toContain('.sbx_cardTop')
     // The panel's own sheet is still there.
     expect(doc.nodes.some(node => node.textContent.includes('.sb-panel'))).toBe(true)
   })
