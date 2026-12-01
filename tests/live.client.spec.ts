@@ -53,7 +53,9 @@ describe('clipLine', () => {
     expect(clipped.length).toBeLessThanOrEqual(SUBTITLE_CHARS)
     expect(clipped.endsWith('…')).toBe(true)
     // The cut fell on a space, so the last kept word is whole.
-    expect(clipped.slice(0, -1).trimEnd()).toBe('Running an…'.slice(0, -1).trimEnd())
+    expect(clipped).toBe('Running an…')
+    // But a short first word does not swallow the rest of the line.
+    expect(clipLine('Running swarm_read', 12)).toBe('Running swa…')
     // One unbroken token has no boundary, so it is cut where it falls.
     expect(clipLine('x'.repeat(40))).toHaveLength(SUBTITLE_CHARS)
   })
@@ -70,11 +72,11 @@ describe('nodeSubtitle', () => {
       now: NOW,
     }, EN)).toBe('Running swarm_read')
     expect(nodeSubtitle({
-      member: withCurrent({ kind: 'message', label: '', snippet: 'lexer done', at: NOW - 2_000 }),
+      member: withCurrent({ kind: 'message', label: '', snippet: 'ok', at: NOW - 2_000 }),
       coordinator: swarm.coordinator,
       swarm,
       now: NOW,
-    }, EN)).toBe('Said: lexer done')
+    }, EN)).toBe('Said: ok')
   })
 
   it('says "just now" under a minute and keeps the minute form above it', () => {
@@ -134,15 +136,17 @@ describe('nodeSubtitle', () => {
     }, EN)).toBe('Stopped')
   })
 
-  it('clips a long subtitle in both languages', () => {
+  it('returns the whole subtitle line for the caller to clip', () => {
     const long = nodeSubtitle({
       member: withCurrent({ kind: 'message', label: '', snippet: 'the parser now reads every token', at: NOW }),
       coordinator: swarm.coordinator,
       swarm,
       now: NOW,
     }, KO)
-    expect(long.length).toBeLessThanOrEqual(SUBTITLE_CHARS)
-    expect(long.endsWith('…')).toBe(true)
+    // The layout decides the budget, so the line leaves here whole.
+    expect(long).toContain('the parser now reads every token')
+    expect(clipLine(long, 12).length).toBeLessThanOrEqual(12)
+    expect(clipLine(long, 12).endsWith('…')).toBe(true)
   })
 })
 

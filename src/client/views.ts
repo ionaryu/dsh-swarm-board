@@ -40,7 +40,7 @@ import {
 } from './format.ts'
 import { graphLayout, spanLabel } from './graph.ts'
 import { GROUP_MIN, HIVE_HEIGHT, HIVE_WIDTH, hiveLayout, type HiveEdge, type HiveNode } from './hive.ts'
-import { nodeSubtitle, tickerLine } from './live.ts'
+import { clipLine, nodeSubtitle, tickerLine } from './live.ts'
 import type { SwarmTranslate } from './locales.ts'
 
 /** Everything one view needs beyond the payload. */
@@ -640,9 +640,11 @@ function hiveNode(
   const member = node.member
   const group = node.group
   const posts = t(node.posts === 1 ? 'postsOne' : 'posts', { count: node.posts })
-  const subtitle = group !== null
+  // The layout measured how much room this node's caption has before it would
+  // reach another circle; the ticker and the tooltip carry the whole line.
+  const subtitle = clipLine(group !== null
     ? groupSubtitle(group.roles, group.size, t)
-    : nodeSubtitle({ member: member ?? undefined, coordinator: swarm.coordinator, swarm, now: chrome.now }, t)
+    : nodeSubtitle({ member: member ?? undefined, coordinator: swarm.coordinator, swarm, now: chrome.now }, t), node.labelChars)
   const title = group === null ? `@${node.name}` : t('hiveGroupTitle', { count: group.size })
   const label = group !== null
     ? t('hiveGroupLabel', { count: group.size, roles: groupRoles(group.roles, t) })
@@ -692,15 +694,24 @@ function hiveNode(
         className: 'sb-hiveAvatar',
         transform: `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2)})`,
       }, avatar(node.name, { size: node.avatarSize, large: node.kind === 'coordinator' }))
-      : h('text', { className: 'sb-hiveGroupCount', y: 5, 'text-anchor': 'middle' }, String(group.size)),
+      // The caption already says "5 waiting", so the circle carries the expand
+      // affordance instead of repeating the count.
+      : h('path', {
+        className: 'sb-hiveGroupGlyph',
+        d: 'M -6 -3 L 0 3 L 6 -3',
+        fill: 'none',
+        'stroke-width': 2,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }),
     h('text', {
       className: 'sb-hiveName',
-      y: node.radius + 16,
+      y: node.radius + 15,
       'text-anchor': 'middle',
     }, title),
     h('text', {
       className: 'sb-hiveSubtitle',
-      y: node.radius + 29,
+      y: node.radius + 26,
       'text-anchor': 'middle',
     }, subtitle),
     node.posts === 0

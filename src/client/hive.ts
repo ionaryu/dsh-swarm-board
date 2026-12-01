@@ -24,12 +24,23 @@ export const HIVE_CENTER_Y = 172
 export const HIVE_NODE_RADIUS = 26
 /** Radius of the coordinator node, which reads as the bigger centre. */
 export const HIVE_COORDINATOR_RADIUS = 30
-/** Ring radius for one member; it grows with the roster up to the cap. */
-export const HIVE_FIRST_RING = 84
-/** Added to the ring radius per member, so a full ring still has gaps. */
-export const HIVE_RING_STEP = 6
-/** Member count past which the ring stops growing. */
+/**
+ * Smallest ring the layout may place a node on.
+ *
+ * A ring node's label hangs below it, toward the coordinator, so the ring has to
+ * clear the coordinator's circle plus that label, not just its radius: a single
+ * ring node at a tighter radius put its caption on the coordinator's badge and
+ * left the only edge as a hidden stub.
+ */
+export const HIVE_MIN_RING = 104
+/** Ring radius for the first node; it grows from here with the roster. */
+export const HIVE_FIRST_RING = HIVE_MIN_RING
+/** Added to the ring radius per ring node, so a full ring keeps its gaps. */
+export const HIVE_RING_STEP = 4
+/** Ring node count past which the ring stops growing. */
 export const HIVE_MAX_RING = 8
+/** Largest ring the viewbox can hold with every label inside it. */
+export const HIVE_MAX_RING_RADIUS = 127
 /** Node id of the collapsed waiting group; never a member name. */
 export const GROUP_ID = '__waiting'
 /** Fewest never-posted members that collapse into one group node. */
@@ -45,6 +56,9 @@ export interface HiveGroup {
   /** How many of each role are in the group, most common first. */
   readonly roles: ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }>
 }
+
+/** One node before its caption budget is measured. */
+type UnmeasuredNode = Omit<HiveNode, 'labelChars'>
 
 /** One participant in the hive. */
 export interface HiveNode {
@@ -67,6 +81,14 @@ export interface HiveNode {
   readonly member: SnapshotMember | null
   /** The members collapsed into this node, when it is a group. */
   readonly group: HiveGroup | null
+  /**
+   * Characters the subtitle may use before it would reach another node.
+   *
+   * A caption hangs under its node, so on a crowded ring it has less room than
+   * on a small one; the view clips to this budget and keeps the whole line as
+   * the tooltip.
+   */
+  readonly labelChars: number
 }
 
 /** One aggregated directed pair: every post from `from` to `to`. */
@@ -223,9 +245,12 @@ export function hiveLayout(input: HiveInput): HiveGraph {
       roles: roleCounts(grouped),
     }
   const slots = ringed.length + (group === null ? 0 : 1)
-  const ring = HIVE_FIRST_RING + Math.min(slots, HIVE_MAX_RING) * HIVE_RING_STEP
+  const ring = Math.min(
+    HIVE_MIN_RING + Math.max(slots - 1, 0) * HIVE_RING_STEP,
+    HIVE_MAX_RING_RADIUS,
+  )
 
-  const coordinator: HiveNode = {
+  const coordinator: UnmeasuredNode = {
     id: input.coordinator.name,
     kind: 'coordinator',
     name: input.coordinator.name,
@@ -239,7 +264,7 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     member: null,
     group: null,
   }
-  const nodes: HiveNode[] = [coordinator]
+  const nodes: UnmeasuredNode[] = [coordinator]
   const angleOf = (index: number): number => -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(slots, 1)
   ringed.forEach((member, index) => {
     // Start at the top and go clockwise, so one member is always directly above
@@ -278,8 +303,12 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     })
   }
 
-  const byId = new Map(nodes.map(node => [node.id, node]))
-  const pairs = aggregate(input.posts, nodes, groupedIds)
+  const withBudget = nodes.map(node => ({
+    ...node,
+    labelChars: labelCharsFor(node, nodes),
+  }))
+  const byId = new Map(withBudget.map(node => [node.id, node]))
+  const pairs = aggregate(input.posts, withBudget, groupedIds)
   const edges: HiveEdge[] = []
   let newestSeq: number | null = null
   for (const post of input.posts) {
@@ -295,8 +324,10 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     const direction: HiveDirection = pair.from === coordinator.id
       ? 'out'
       : pair.to === coordinator.id ? 'in' : 'peer'
-    const target = byId.get(pair.to)
-    const waiting = direction !== 'in' && (target?.posts ?? 0) === 0
+    // Waiting describes this aggregate, not the member's own record: an edge
+    // that carries posts is involvement, even when the recipient never posted
+    // (a group of waiting members is addressed by the coordinator all the time).
+    const waiting = pair.count === 0
     const newest = newestSeq !== null && pair.newestSeq === newestSeq
     const style = edgeStyle({ direction, failed: pair.reason !== null, waiting, count: pair.count, newest })
     edges.push({
@@ -331,11 +362,48 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     members: live.length,
     grouped: grouped.length,
     group,
-    nodes,
+    nodes: withBudget,
     edges,
     newestSeq,
     span: Math.max(0, span),
   }
+}
+
+/** Widest a caption may get, in characters. */
+export const SUBTITLE_MAX_CHARS = 18
+/** Narrowest a caption may get, in characters. */
+export const SUBTITLE_MIN_CHARS = 8
+/** Horizontal room one character takes at the caption's size, in viewbox units. */
+const CHAR_WIDTH = 5.8
+
+/**
+ * How many characters a node's caption may use before it would touch another
+ * node's circle.
+ *
+ * The caption band runs from the title's top to the subtitle's descender. A
+ * node only constrains it when that circle reaches the band, and then only in
+ * the horizontal direction, so a caption under a top node is not limited by the
+ * coordinator below it.
+ * @param node - the node whose caption is measured.
+ * @param others - every node, including this one.
+ * @returns the character budget, between the two bounds.
+ */
+function labelCharsFor(node: UnmeasuredNode, others: readonly UnmeasuredNode[]): number {
+  const bandTop = node.radius + 15 - 10
+  const bandBottom = node.radius + 26 + 4
+  let half = Number.POSITIVE_INFINITY
+  for (const other of others) {
+    if (other.id === node.id) continue
+    const dy = other.y - node.y
+    const radius = other.radius + 5
+    if (dy + radius < bandTop || dy - radius > bandBottom) continue
+    // Vertical distance from that circle's centre to the caption band.
+    const gap = dy < bandTop ? bandTop - dy : dy - bandBottom
+    const reach = Math.sqrt(Math.max(0, radius * radius - gap * gap))
+    half = Math.min(half, Math.abs(other.x - node.x) - reach - 4)
+  }
+  const budget = half === Number.POSITIVE_INFINITY ? SUBTITLE_MAX_CHARS : Math.floor((half * 2) / CHAR_WIDTH)
+  return Math.max(SUBTITLE_MIN_CHARS, Math.min(SUBTITLE_MAX_CHARS, budget))
 }
 
 /**

@@ -695,7 +695,9 @@ describe('the built browser half', () => {
     const node = byAttribute(view.tree, 'data-node', 'parser', false, 'onClick')
     expect(node).toBeDefined()
     const subtitle = allByClass(node!, 'sb-hiveSubtitle')[0]
+    // A small hive has room for the whole line; the tooltip always has it.
     expect(textOf(subtitle)).toBe('Running swarm_read')
+    expect(node?.props['title']).toContain('Running swarm_read')
     // The header dot pulses only while the swarm is open.
     expect(byClass(view.tree, 'sb-liveDotPulse')).toBeDefined()
     // The ticker names the running tool.

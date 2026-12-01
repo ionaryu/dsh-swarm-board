@@ -15,7 +15,13 @@ import type { SwarmKey, SwarmTranslate } from './locales.ts'
 export const POLL_FAST_MS = 1000
 /** Poll delay with nothing running. */
 export const POLL_IDLE_MS = 2000
-/** Longest node subtitle kept, before the ellipsis. */
+/**
+ * Longest node subtitle kept, before the ellipsis.
+ *
+ * The bound is the node's own width: on a full ring the caption hangs between
+ * two nodes, so a longer line would cross the next circle. The whole line stays
+ * available as the node's tooltip, and the ticker names the running tool in full.
+ */
 export const SUBTITLE_CHARS = 18
 
 /**
@@ -54,7 +60,11 @@ export function clipLine(text: string, max: number = SUBTITLE_CHARS): string {
   if (value.length <= max) return value
   const head = value.slice(0, Math.max(1, max - 1))
   const cut = head.lastIndexOf(' ')
-  const kept = cut > 0 ? head.slice(0, cut) : head
+  // A word boundary is preferred unless it would keep only the first word: at a
+  // narrow bound that clipped "Running swarm_read" down to "Running…" and lost
+  // the name that matters.
+  const firstSpace = head.indexOf(' ')
+  const kept = cut > firstSpace ? head.slice(0, cut) : head
   return `${kept.trimEnd()}…`
 }
 
@@ -78,16 +88,13 @@ export interface SubtitleInput {
  * everyone, which is the fact that matters after a stop.
  * @param input - who to describe and when it is now.
  * @param t - translate function.
- * @returns the subtitle, already clipped.
+ * @returns the whole line; the caller clips it to the node's measured width.
  */
 export function nodeSubtitle(input: SubtitleInput, t: SwarmTranslate): string {
-  if (input.swarm.status === 'closed') return clipLine(t('statusClosed'))
-  if (input.member === undefined) {
-    return clipLine(t(activityKeyOf(input.coordinator.activity)))
-  }
-  const live = currentLine(input.member.current, input.now, t)
-  if (live !== undefined) return clipLine(live)
-  return clipLine(input.member.state === 'running' ? t('stateRunning') : t('stateWaiting'))
+  if (input.swarm.status === 'closed') return t('statusClosed')
+  if (input.member === undefined) return t(activityKeyOf(input.coordinator.activity))
+  return currentLine(input.member.current, input.now, t)
+    ?? (input.member.state === 'running' ? t('stateRunning') : t('stateWaiting'))
 }
 
 /**

@@ -535,14 +535,12 @@ const CSS = `
   font-family: var(--dsw-font-family);
   pointer-events: none;
 }
-.sb-hiveGroupCount {
-  fill: var(--dsw-alias-label-primary);
-  font-size: 17px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--dsw-font-family);
+.sb-hiveGroupGlyph {
+  stroke: var(--dsw-alias-label-secondary);
+  fill: none;
   pointer-events: none;
 }
+.sb-hiveNode[data-kind='group']:hover .sb-hiveGroupGlyph { stroke: var(--dsw-alias-accent, var(--sb-accent)); }
 .sb-hiveNode[data-kind='group'] .sb-hiveRing {
   stroke: var(--dsw-alias-border-l2);
   stroke-dasharray: 4 3;

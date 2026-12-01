@@ -8,6 +8,8 @@ import { memberView, postView, swarmView } from './fixtures.ts'
 import {
   GROUP_ID,
   GROUP_MIN,
+  HIVE_MAX_RING_RADIUS,
+  HIVE_MIN_RING,
   HIVE_CENTER_X,
   HIVE_CENTER_Y,
   HIVE_COORDINATOR_RADIUS,
@@ -28,6 +30,14 @@ function member(name: string, count: number, state: 'running' | 'waiting' = 'wai
     posts: count === 0
       ? { count: 0, lastAt: null, lastSeq: null, lastText: null }
       : { count, lastAt: 10, lastSeq: 10, lastText: `${name} posted` },
+  })
+}
+
+/** A swarm of `count` waiting members that never posted. */
+function waitingSwarmOf(count: number, running = 0) {
+  const names = Array.from({ length: count }, (_, index) => `m${String(index)}`)
+  return swarmView({
+    members: names.map((name, index) => member(name, 0, index < running ? 'running' : 'waiting')),
   })
 }
 
@@ -134,10 +144,13 @@ describe('hiveLayout edges', () => {
     expect(edgeWidth(2)).toBeLessThan(edgeWidth(4))
   })
 
-  it('draws an edge to a member that never posted as waiting', () => {
-    expect(graph.edges.find(edge => edge.id === 'lead->docs')?.waiting).toBe(true)
-    expect(graph.edges.find(edge => edge.id === 'lead->parser')?.waiting).toBe(false)
-    // A member that never posted has no outbound edge at all.
+  it('counts an edge to a member that never posted as involvement, not as waiting', () => {
+    // Waiting describes the aggregate: posts sent to a member are involvement,
+    // so the edge is solid even though the member itself never posted.
+    const toDocs = graph.edges.find(edge => edge.id === 'lead->docs')
+    expect(toDocs?.waiting).toBe(false)
+    expect(toDocs?.style).toMatchObject({ dash: 'none', tone: 'accent', opacity: 0.8 })
+    expect(toDocs?.count).toBe(3)
     expect(graph.edges.some(edge => edge.from === 'docs')).toBe(false)
   })
 
@@ -244,10 +257,127 @@ describe('edgeStyle', () => {
     const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
     expect(graph.edges.map(edge => [edge.id, edge.style.tone, edge.style.dash])).toEqual([
       ['lead->parser', 'accent', 'none'],
-      ['lead->docs', 'grey', 'waiting'],
+      ['lead->docs', 'accent', 'none'],
     ])
     // The path length the draw-in needs is real, not a placeholder.
     expect(graph.edges.every(edge => edge.length > 0)).toBe(true)
+  })
+})
+
+/** The circle a node actually paints, including its ring stroke. */
+function drawnRadius(node: { radius: number }): number {
+  return node.radius + 5
+}
+
+/** The worst-case box a node's name and subtitle can occupy, in viewbox units. */
+function labelBox(node: { x: number, y: number, radius: number, labelChars: number }): { x1: number, y1: number, x2: number, y2: number } {
+  // The caption is clipped to the node's own budget; the box runs from the
+  // title's top to the subtitle's descender.
+  const half = Math.max(20, node.labelChars * 2.9)
+  return {
+    x1: node.x - half,
+    y1: node.y + node.radius + 15 - 10,
+    x2: node.x + half,
+    y2: node.y + node.radius + 26 + 4,
+  }
+}
+
+/** Whether a box touches a circle. */
+function boxHitsCircle(
+  box: { x1: number, y1: number, x2: number, y2: number },
+  node: { x: number, y: number, radius: number },
+): boolean {
+  const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
+  const nearestY = Math.min(Math.max(node.y, box.y1), box.y2)
+  return Math.hypot(node.x - nearestX, node.y - nearestY) < drawnRadius(node)
+}
+
+describe('hiveLayout geometry invariants', () => {
+  /** One swarm per ring size, with the group either collapsed or expanded. */
+  function cases(): Array<{ name: string, graph: ReturnType<typeof hiveLayout> }> {
+    const out: Array<{ name: string, graph: ReturnType<typeof hiveLayout> }> = []
+    for (let count = 1; count <= 8; count += 1) {
+      const swarm = waitingSwarmOf(count)
+      out.push({
+        name: `${String(count)} waiting`,
+        graph: hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] }),
+      })
+      out.push({
+        name: `${String(count)} expanded`,
+        graph: hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [], expanded: true }),
+      })
+    }
+    return out
+  }
+
+  it('never places two painted circles on top of each other', () => {
+    for (const { name, graph } of cases()) {
+      for (let left = 0; left < graph.nodes.length; left += 1) {
+        for (let right = left + 1; right < graph.nodes.length; right += 1) {
+          const a = graph.nodes[left]!
+          const b = graph.nodes[right]!
+          const distance = Math.hypot(a.x - b.x, a.y - b.y)
+          expect(distance, `${name}: ${a.id} and ${b.id}`).toBeGreaterThanOrEqual(drawnRadius(a) + drawnRadius(b) + 4)
+        }
+      }
+    }
+  })
+
+  it('keeps every label box clear of every other node circle', () => {
+    for (const { name, graph } of cases()) {
+      for (const node of graph.nodes) {
+        const box = labelBox(node)
+        for (const other of graph.nodes) {
+          if (other.id === node.id) continue
+          expect(boxHitsCircle(box, other), `${name}: ${node.id}'s label and ${other.id}`).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('holds the minimum ring and stays inside the viewbox, labels included', () => {
+    for (const { name, graph } of cases()) {
+      expect(graph.ring, name).toBeGreaterThanOrEqual(HIVE_MIN_RING)
+      expect(graph.ring, name).toBeLessThanOrEqual(HIVE_MAX_RING_RADIUS)
+      for (const node of graph.nodes) {
+        expect(node.x - drawnRadius(node), `${name}: ${node.id} left`).toBeGreaterThanOrEqual(0)
+        expect(node.x + drawnRadius(node), `${name}: ${node.id} right`).toBeLessThanOrEqual(graph.width)
+        expect(node.y - drawnRadius(node), `${name}: ${node.id} top`).toBeGreaterThanOrEqual(0)
+        const box = labelBox(node)
+        expect(box.y2, `${name}: ${node.id} label bottom`).toBeLessThanOrEqual(graph.height)
+      }
+    }
+  })
+
+  it('gives a single ring node real space above the coordinator', () => {
+    // One waiting group on its own, with the posts the recovered swarm had sent
+    // to those members: exactly the reported shape.
+    const swarm = waitingSwarmOf(5)
+    const posts = Array.from({ length: 14 }, (_, index) => postView({
+      seq: index + 1,
+      from: 'lead',
+      to: ['m0'],
+      time: 1_000 + index,
+    }))
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
+    expect(graph.nodes.map(node => node.kind)).toEqual(['coordinator', 'group'])
+    const group = graph.nodes[1]!
+    const coordinator = graph.nodes[0]!
+    expect(graph.ring).toBe(HIVE_MIN_RING)
+    expect([group.x, group.y]).toEqual([HIVE_CENTER_X, HIVE_CENTER_Y - HIVE_MIN_RING])
+    // The node the edge is drawn between clears both circles and leaves a line.
+    const gap = graph.ring - drawnRadius(group) - drawnRadius(coordinator)
+    expect(gap).toBeGreaterThan(30)
+    const edge = graph.edges.find(candidate => candidate.to === GROUP_ID)
+    // The aggregate carries 14 posts, so it reads as involvement: solid, at the
+    // heaviest weight, in the coordinator's direction colour.
+    expect(edge?.count).toBe(14)
+    expect(edge?.style).toMatchObject({ tone: 'accent', dash: 'none', opacity: 0.8, width: 2.5 })
+    expect(edge?.waiting).toBe(false)
+    expect(edge?.length ?? 0).toBeGreaterThan(30)
+    // The node itself still reports that none of those members posted.
+    expect(group.posts).toBe(0)
+    expect(group.group?.size).toBe(5)
   })
 })
 
@@ -314,8 +444,10 @@ describe('hiveLayout grouping', () => {
     expect(toGroup?.from).toBe('lead')
     expect(toGroup?.count).toBe(3)
     expect(toGroup?.direction).toBe('out')
-    // Nobody in the group posted, so the edge reads as waiting.
-    expect(toGroup?.waiting).toBe(true)
+    // The members posted none of their own, but the posts sent to them are the
+    // edge's involvement: solid, weighted, direction-coloured.
+    expect(toGroup?.waiting).toBe(false)
+    expect(toGroup?.style).toMatchObject({ tone: 'accent', dash: 'none', opacity: 0.8, width: 2 })
     expect(graph.edges.some(edge => edge.to === 'm0')).toBe(false)
     // Expanding moves the posts back onto the individual members.
     const expanded = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true })
