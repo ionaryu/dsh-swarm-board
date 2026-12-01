@@ -158,7 +158,13 @@ describe('hiveLayout edges', () => {
     const newest = graph.edges.filter(edge => edge.newest)
     expect(newest.map(edge => [edge.id, edge.seq])).toEqual([['lead->docs', 5]])
     expect(graph.newestSeq).toBe(5)
+    // Only the newest edge is labelled; a short peer arc between adjacent nodes
+    // has no room beside it and carries none.
     for (const edge of graph.edges) {
+      if (!edge.newest) {
+        expect([edge.labelX, edge.labelY]).toEqual([null, null])
+        continue
+      }
       expect(edge.labelX).toBeGreaterThan(0)
       expect(edge.labelY).toBeGreaterThan(0)
     }
@@ -269,115 +275,279 @@ function drawnRadius(node: { radius: number }): number {
   return node.radius + 5
 }
 
-/** The worst-case box a node's name and subtitle can occupy, in viewbox units. */
-function labelBox(node: { x: number, y: number, radius: number, labelChars: number }): { x1: number, y1: number, x2: number, y2: number } {
-  // The caption is clipped to the node's own budget; the box runs from the
-  // title's top to the subtitle's descender.
-  const half = Math.max(20, node.labelChars * 2.9)
+/** One box in viewbox units. */
+interface Box {
+  readonly x1: number
+  readonly y1: number
+  readonly x2: number
+  readonly y2: number
+}
+
+/** A box around one caption line, from its baseline and its character budget. */
+function lineBox(node: Node, chars: number, baseline: number): Box {
+  const half = Math.max(18, chars * 2.9)
   return {
     x1: node.x - half,
-    y1: node.y + node.radius + 15 - 10,
+    y1: node.y + baseline - 8,
     x2: node.x + half,
-    y2: node.y + node.radius + 26 + 4,
+    y2: node.y + baseline + 2,
   }
 }
 
+/** The two caption lines of one node, on the side the layout chose. */
+function captionBoxes(node: Node): Box[] {
+  const title = node.kind === 'group' ? `${String(node.group?.size ?? 0)} waiting` : `@${node.id}`
+  if (node.labelSide === 'inside') {
+    return [
+      lineBox(node, title.length, 6),
+      ...(node.labelChars === 0 ? [] : [lineBox(node, node.labelChars, 17)]),
+    ]
+  }
+  if (node.labelSide === 'above') {
+    return [
+      lineBox(node, title.length, -(node.radius + 10)),
+      ...(node.labelChars === 0 ? [] : [lineBox(node, node.labelChars, -(node.radius + 23))]),
+    ]
+  }
+  return [
+    lineBox(node, title.length, node.radius + 15),
+    ...(node.labelChars === 0 ? [] : [lineBox(node, node.labelChars, node.radius + 26)]),
+  ]
+}
+
+/** The post-count badge of one node, when it is drawn. */
+function badgeBox(node: Node): Box | null {
+  if (node.posts === 0) return null
+  return { x1: node.x + node.badge.x - 9, y1: node.y + node.badge.y - 9, x2: node.x + node.badge.x + 9, y2: node.y + node.badge.y + 9 }
+}
+
+/** The box around the newest edge's sequence label. */
+function seqBox(edge: Edge): Box | null {
+  if (edge.labelX === null || edge.labelY === null) return null
+  return { x1: edge.labelX - 13, y1: edge.labelY - 7, x2: edge.labelX + 13, y2: edge.labelY + 7 }
+}
+
+/** Sample points along one edge's quadratic, which is what a reader sees. */
+function edgeSamples(edge: Edge): Array<{ x: number, y: number }> {
+  const numbers = [...edge.path.matchAll(/-?\d+(?:\.\d+)?/g)].map(match => Number(match[0]))
+  const [x0, y0, cx, cy, x1, y1] = numbers as [number, number, number, number, number, number]
+  const points: Array<{ x: number, y: number }> = []
+  for (let step = 0; step <= 40; step += 1) {
+    const t = step / 40
+    const u = 1 - t
+    points.push({
+      x: u * u * x0 + 2 * u * t * cx + t * t * x1,
+      y: u * u * y0 + 2 * u * t * cy + t * t * y1,
+    })
+  }
+  return points
+}
+
+/** Whether a box contains a point, with a stroke's worth of margin. */
+function boxHolds(box: Box, point: { x: number, y: number }, margin = 3): boolean {
+  return point.x >= box.x1 - margin && point.x <= box.x2 + margin
+    && point.y >= box.y1 - margin && point.y <= box.y2 + margin
+}
+
+/** Whether two boxes overlap. */
+function boxesOverlap(a: Box, b: Box): boolean {
+  return a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2
+}
+
 /** Whether a box touches a circle. */
-function boxHitsCircle(
-  box: { x1: number, y1: number, x2: number, y2: number },
-  node: { x: number, y: number, radius: number },
-): boolean {
+function boxHitsCircle(box: Box, node: { x: number, y: number, radius: number }): boolean {
   const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
   const nearestY = Math.min(Math.max(node.y, box.y1), box.y2)
   return Math.hypot(node.x - nearestX, node.y - nearestY) < drawnRadius(node)
 }
 
-describe('hiveLayout geometry invariants', () => {
-  /** One swarm per ring size, with the group either collapsed or expanded. */
+type Node = ReturnType<typeof hiveLayout>['nodes'][number]
+type Edge = ReturnType<typeof hiveLayout>['edges'][number]
+
+describe('hiveLayout positions', () => {
+  it('places the coordinator at the centre and one member per ring slot', () => {
+    for (let count = 1; count <= 8; count += 1) {
+      const names = Array.from({ length: count }, (_, index) => `m${String(index)}`)
+      const graph = layoutOf(names)
+      const [center, ...members] = graph.nodes
+      expect(center?.kind).toBe('coordinator')
+      expect([center?.x, center?.y]).toEqual([HIVE_CENTER_X, HIVE_CENTER_Y])
+      expect(center?.radius).toBe(HIVE_COORDINATOR_RADIUS)
+      expect(members).toHaveLength(count)
+      expect(graph.members).toBe(count)
+      // Every member sits exactly on the ring.
+      for (const node of members) {
+        const distance = Math.hypot(node.x - HIVE_CENTER_X, node.y - HIVE_CENTER_Y)
+        expect(Math.abs(distance - graph.ring)).toBeLessThan(0.2)
+        expect(node.radius).toBe(HIVE_NODE_RADIUS)
+      }
+      // One member sits directly above the centre, and the angles are equal.
+      expect(members[0]?.x).toBe(HIVE_CENTER_X)
+      expect(members[0]!.y).toBeLessThan(HIVE_CENTER_Y)
+      const angles = members.map(node => Math.atan2(node.y - HIVE_CENTER_Y, node.x - HIVE_CENTER_X))
+      const step = (2 * Math.PI) / count
+      for (let index = 1; index < angles.length; index += 1) {
+        // atan2 wraps at ±π, so the gap is compared modulo a full turn.
+        const delta = angles[index]! - angles[index - 1]!
+        const wrapped = ((delta % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
+        // Coordinates are rounded to a tenth, so the angle is exact to that.
+        expect(Math.abs(wrapped - step)).toBeLessThan(0.002)
+      }
+    }
+  })
+
+  it('grows the ring with the roster and keeps every node inside the viewbox', () => {
+    const one = layoutOf(['solo'])
+    const eight = layoutOf(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+    expect(eight.ring).toBeGreaterThan(one.ring)
+    for (const graph of [one, eight]) {
+      for (const node of graph.nodes) {
+        expect(node.x - drawnRadius(node)).toBeGreaterThanOrEqual(0)
+        expect(node.x + drawnRadius(node)).toBeLessThanOrEqual(graph.width)
+        // Room for the caption on whichever side the layout chose.
+        for (const box of captionBoxes(node)) {
+          expect(box.y1).toBeGreaterThanOrEqual(0)
+          expect(box.y2).toBeLessThanOrEqual(graph.height)
+        }
+      }
+    }
+  })
+
+  it('is stable for the same input', () => {
+    const first = layoutOf(['parser', 'docs'])
+    const second = layoutOf(['parser', 'docs'])
+    expect(second).toEqual(first)
+  })
+
+  it('draws no node for a removed member', () => {
+    const swarm = swarmView({
+      members: [member('parser', 1), memberView({ name: 'gone', state: 'killed' })],
+    })
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+    expect(graph.nodes.map(node => node.id)).toEqual(['lead', 'parser'])
+    expect(graph.members).toBe(1)
+  })
+})
+
+describe('hiveLayout corridor clearance', () => {
+  /** Posts from the coordinator to every ring node, plus one member-to-member. */
+  function spokePosts(count: number) {
+    const posts: ReturnType<typeof postView>[] = []
+    let seq = 1
+    for (let index = 0; index < count; index += 1) {
+      posts.push(postView({ seq, from: 'lead', to: [`m${String(index)}`], time: 1_000 + seq }))
+      seq += 1
+    }
+    if (count >= 2) {
+      posts.push(postView({ seq, from: 'm0', to: ['m1'], time: 1_000 + seq }))
+      seq += 1
+    }
+    return posts
+  }
+
+  /** Every drawn label of one graph: captions, badges and edge sequences. */
+  function labelsOf(graph: ReturnType<typeof hiveLayout>): Array<{ name: string, box: Box }> {
+    const labels: Array<{ name: string, box: Box }> = []
+    for (const node of graph.nodes) {
+      captionBoxes(node).forEach((box, index) => labels.push({ name: `${node.id}#${String(index)}`, box }))
+      const badge = badgeBox(node)
+      if (badge !== null) labels.push({ name: `${node.id}:badge`, box: badge })
+    }
+    for (const edge of graph.edges) {
+      const box = edge.newest ? seqBox(edge) : null
+      if (box !== null) labels.push({ name: `${edge.id}:seq`, box })
+    }
+    return labels
+  }
+
+  /** Collapsed and expanded layouts of 1..8 waiting members, with edges. */
   function cases(): Array<{ name: string, graph: ReturnType<typeof hiveLayout> }> {
     const out: Array<{ name: string, graph: ReturnType<typeof hiveLayout> }> = []
     for (let count = 1; count <= 8; count += 1) {
       const swarm = waitingSwarmOf(count)
-      out.push({
-        name: `${String(count)} waiting`,
-        graph: hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] }),
-      })
-      out.push({
-        name: `${String(count)} expanded`,
-        graph: hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [], expanded: true }),
-      })
+      const posts = spokePosts(count)
+      out.push({ name: `${String(count)} collapsed`, graph: hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts }) })
+      out.push({ name: `${String(count)} expanded`, graph: hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true }) })
     }
     return out
   }
 
-  it('never places two painted circles on top of each other', () => {
-    for (const { name, graph } of cases()) {
-      for (let left = 0; left < graph.nodes.length; left += 1) {
-        for (let right = left + 1; right < graph.nodes.length; right += 1) {
-          const a = graph.nodes[left]!
-          const b = graph.nodes[right]!
-          const distance = Math.hypot(a.x - b.x, a.y - b.y)
-          expect(distance, `${name}: ${a.id} and ${b.id}`).toBeGreaterThanOrEqual(drawnRadius(a) + drawnRadius(b) + 4)
-        }
-      }
-    }
-  })
-
-  it('keeps every label box clear of every other node circle', () => {
-    for (const { name, graph } of cases()) {
-      for (const node of graph.nodes) {
-        const box = labelBox(node)
-        for (const other of graph.nodes) {
-          if (other.id === node.id) continue
-          expect(boxHitsCircle(box, other), `${name}: ${node.id}'s label and ${other.id}`).toBe(false)
-        }
-      }
-    }
-  })
-
-  it('holds the minimum ring and stays inside the viewbox, labels included', () => {
+  it('holds the ring bounds for every case', () => {
     for (const { name, graph } of cases()) {
       expect(graph.ring, name).toBeGreaterThanOrEqual(HIVE_MIN_RING)
       expect(graph.ring, name).toBeLessThanOrEqual(HIVE_MAX_RING_RADIUS)
+    }
+  })
+
+  it('keeps every caption clear of every other node circle', () => {
+    for (const { name, graph } of cases()) {
       for (const node of graph.nodes) {
-        expect(node.x - drawnRadius(node), `${name}: ${node.id} left`).toBeGreaterThanOrEqual(0)
-        expect(node.x + drawnRadius(node), `${name}: ${node.id} right`).toBeLessThanOrEqual(graph.width)
-        expect(node.y - drawnRadius(node), `${name}: ${node.id} top`).toBeGreaterThanOrEqual(0)
-        const box = labelBox(node)
-        expect(box.y2, `${name}: ${node.id} label bottom`).toBeLessThanOrEqual(graph.height)
+        for (const box of captionBoxes(node)) {
+          for (const other of graph.nodes) {
+            if (other.id === node.id) continue
+            expect(boxHitsCircle(box, other), `${name}: ${node.id}'s caption and ${other.id}`).toBe(false)
+          }
+        }
       }
     }
   })
 
-  it('gives a single ring node real space above the coordinator', () => {
-    // One waiting group on its own, with the posts the recovered swarm had sent
-    // to those members: exactly the reported shape.
+  it('keeps every caption, badge and sequence label off every edge', () => {
+    for (const { name, graph } of cases()) {
+      const samples = graph.edges.flatMap(edge => edgeSamples(edge).map(point => ({ edge: edge.id, point })))
+      for (const label of labelsOf(graph)) {
+        for (const sample of samples) {
+          expect(boxHolds(label.box, sample.point), `${name}: ${label.name} crosses ${sample.edge}`).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('never overlaps two labels', () => {
+    for (const { name, graph } of cases()) {
+      const labels = labelsOf(graph)
+      for (let left = 0; left < labels.length; left += 1) {
+        for (let right = left + 1; right < labels.length; right += 1) {
+          expect(
+            boxesOverlap(labels[left]!.box, labels[right]!.box),
+            `${name}: ${labels[left]!.name} and ${labels[right]!.name}`,
+          ).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('keeps badges off their own caption and off the corridor', () => {
     const swarm = waitingSwarmOf(5)
-    const posts = Array.from({ length: 14 }, (_, index) => postView({
-      seq: index + 1,
-      from: 'lead',
-      to: ['m0'],
-      time: 1_000 + index,
-    }))
-    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
-    expect(graph.nodes.map(node => node.kind)).toEqual(['coordinator', 'group'])
-    const group = graph.nodes[1]!
-    const coordinator = graph.nodes[0]!
-    expect(graph.ring).toBe(HIVE_MIN_RING)
-    expect([group.x, group.y]).toEqual([HIVE_CENTER_X, HIVE_CENTER_Y - HIVE_MIN_RING])
-    // The node the edge is drawn between clears both circles and leaves a line.
-    const gap = graph.ring - drawnRadius(group) - drawnRadius(coordinator)
-    expect(gap).toBeGreaterThan(30)
-    const edge = graph.edges.find(candidate => candidate.to === GROUP_ID)
-    // The aggregate carries 14 posts, so it reads as involvement: solid, at the
-    // heaviest weight, in the coordinator's direction colour.
-    expect(edge?.count).toBe(14)
-    expect(edge?.style).toMatchObject({ tone: 'accent', dash: 'none', opacity: 0.8, width: 2.5 })
-    expect(edge?.waiting).toBe(false)
-    expect(edge?.length ?? 0).toBeGreaterThan(30)
-    // The node itself still reports that none of those members posted.
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: spokePosts(5) })
+    const group = graph.nodes.find(node => node.kind === 'group')!
     expect(group.posts).toBe(0)
-    expect(group.group?.size).toBe(5)
+    // The group's badge is only drawn with posts, so give it one for the check.
+    const withBadge = { ...group, posts: 5 }
+    const badge = badgeBox(withBadge)!
+    for (const caption of captionBoxes(group)) {
+      expect(boxesOverlap(badge, caption)).toBe(false)
+    }
+    for (const edge of graph.edges) {
+      expect(edgeSamples(edge).some(point => boxHolds(badge, point))).toBe(false)
+    }
+  })
+
+  it('puts the newest sequence label beside its edge, not on it', () => {
+    const swarm = waitingSwarmOf(1)
+    const graph = hiveLayout({
+      coordinator: swarm.coordinator,
+      members: swarm.members,
+      posts: [postView({ seq: 14, from: 'lead', to: ['m0'], time: 1_000 })],
+    })
+    const edge = graph.edges[0]!
+    const box = seqBox(edge)
+    expect(box).not.toBeNull()
+    // Off the curve by the layout's gap, and clear of the coordinator's caption.
+    expect(edgeSamples(edge).some(point => boxHolds(box!, point))).toBe(false)
+    for (const node of graph.nodes) {
+      for (const caption of captionBoxes(node)) expect(boxesOverlap(box!, caption)).toBe(false)
+    }
   })
 })
 

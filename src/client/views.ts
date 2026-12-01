@@ -608,7 +608,7 @@ function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState): ReactElement
     // contract's number rather than a stylesheet guess.
     style: { opacity: edge.style.opacity, '--sb-edge-len': `${String(edge.length)}px` },
   }, edge.reason === null ? null : h('title', null, edge.reason)),
-  edge.newest
+  edge.newest && edge.labelX !== null && edge.labelY !== null
     ? h('text', {
       className: 'sb-hiveSeq',
       x: edge.labelX,
@@ -692,8 +692,14 @@ function hiveNode(
     group === null
       ? h('g', {
         className: 'sb-hiveAvatar',
-        transform: `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2)})`,
-      }, avatar(node.name, { size: node.avatarSize, large: node.kind === 'coordinator' }))
+        // The hub's avatar makes room for the caption inside its circle.
+        transform: node.labelSide === 'inside'
+          ? `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2 - 5)})`
+          : `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2)})`,
+      }, avatar(node.name, {
+        size: node.labelSide === 'inside' ? 20 : node.avatarSize,
+        large: node.kind === 'coordinator',
+      }))
       // The caption already says "5 waiting", so the circle carries the expand
       // affordance instead of repeating the count.
       : h('path', {
@@ -704,27 +710,47 @@ function hiveNode(
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
       }),
+    // The layout decided which side the caption hangs on and where the badge
+    // sits, so nothing here can drift back into the edge corridor.
     h('text', {
       className: 'sb-hiveName',
-      y: node.radius + 15,
+      y: captionBaseline(node.labelSide, node.radius, 'name'),
       'text-anchor': 'middle',
     }, title),
-    h('text', {
-      className: 'sb-hiveSubtitle',
-      y: node.radius + 26,
-      'text-anchor': 'middle',
-    }, subtitle),
+    // A ring that leaves no room hides the subtitle instead of writing it over
+    // a neighbour; the tooltip and the ticker still carry the line.
+    node.labelChars === 0
+      ? null
+      : h('text', {
+        className: 'sb-hiveSubtitle',
+        y: captionBaseline(node.labelSide, node.radius, 'subtitle'),
+        'text-anchor': 'middle',
+      }, subtitle),
     node.posts === 0
       ? null
       : h('g', {
         className: 'sb-hiveBadge',
-        transform: `translate(${String(node.radius * 0.74)} ${String(-node.radius * 0.74)})`,
+        'data-side': node.labelSide,
+        transform: `translate(${String(node.badge.x)} ${String(node.badge.y)})`,
       },
       h('circle', { r: 9 }),
       h('text', { y: 3.5, 'text-anchor': 'middle' }, String(node.posts)),
       ),
   ),
   )
+}
+
+/**
+ * Baseline of one caption line for one caption side.
+ * @param side - where the caption sits relative to its circle.
+ * @param radius - the node's drawn radius.
+ * @param line - which line.
+ * @returns the baseline offset from the node centre.
+ */
+function captionBaseline(side: 'above' | 'below' | 'inside', radius: number, line: 'name' | 'subtitle'): number {
+  if (side === 'inside') return line === 'name' ? 6 : 17
+  if (side === 'above') return line === 'name' ? -(radius + 10) : -(radius + 23)
+  return line === 'name' ? radius + 15 : radius + 26
 }
 
 /** The role breakdown of a group as one line: the most common role, then the rest. */

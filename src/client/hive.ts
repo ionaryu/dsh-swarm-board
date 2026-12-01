@@ -40,7 +40,7 @@ export const HIVE_RING_STEP = 4
 /** Ring node count past which the ring stops growing. */
 export const HIVE_MAX_RING = 8
 /** Largest ring the viewbox can hold with every label inside it. */
-export const HIVE_MAX_RING_RADIUS = 127
+export const HIVE_MAX_RING_RADIUS = 108
 /** Node id of the collapsed waiting group; never a member name. */
 export const GROUP_ID = '__waiting'
 /** Fewest never-posted members that collapse into one group node. */
@@ -57,8 +57,8 @@ export interface HiveGroup {
   readonly roles: ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }>
 }
 
-/** One node before its caption budget is measured. */
-type UnmeasuredNode = Omit<HiveNode, 'labelChars'>
+/** One node before its caption and badge are placed. */
+type UnmeasuredNode = Omit<HiveNode, 'labelChars' | 'labelSide' | 'badge'>
 
 /** One participant in the hive. */
 export interface HiveNode {
@@ -81,6 +81,16 @@ export interface HiveNode {
   readonly member: SnapshotMember | null
   /** The members collapsed into this node, when it is a group. */
   readonly group: HiveGroup | null
+  /**
+   * Which side of the circle its caption hangs on.
+   *
+   * A caption always leaves the ring outward: an upper node's caption sits above
+   * it, a lower node's below it, so the corridor between the node and the centre
+   * — where every edge runs — stays clear.
+   */
+  readonly labelSide: 'above' | 'below' | 'inside'
+  /** Where the post-count badge sits, relative to the node centre. */
+  readonly badge: { readonly x: number, readonly y: number }
   /**
    * Characters the subtitle may use before it would reach another node.
    *
@@ -117,9 +127,9 @@ export interface HiveEdge {
   readonly reason: string | null
   /** The recipient never posted, so the edge reads as waiting. */
   readonly waiting: boolean
-  /** Where the newest-post label sits on the curve. */
-  readonly labelX: number
-  readonly labelY: number
+  /** Where the newest-post label sits, or null when the edge is too short to host one. */
+  readonly labelX: number | null
+  readonly labelY: number | null
 }
 
 /** The whole drawing. */
@@ -303,10 +313,22 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     })
   }
 
-  const withBudget = nodes.map(node => ({
-    ...node,
-    labelChars: labelCharsFor(node, nodes),
-  }))
+  const withBudget = nodes.map(node => {
+    // Everything off the centre's horizontal line captions away from it; the hub
+    // has no outward side, and every edge starts at its rim, so its caption sits
+    // inside its own circle.
+    const labelSide = node.kind === 'coordinator'
+      ? 'inside' as const
+      : node.y < centerY ? 'above' as const : 'below' as const
+    const placement = { ...node, labelSide }
+    return {
+      ...placement,
+      labelChars: node.kind === 'coordinator'
+        ? HUB_CAPTION_CHARS
+        : labelCharsFor(placement, nodes.map(other => ({ ...other, labelSide }))),
+      badge: badgeAt(placement, centerX, centerY),
+    }
+  })
   const byId = new Map(withBudget.map(node => [node.id, node]))
   const pairs = aggregate(input.posts, withBudget, groupedIds)
   const edges: HiveEdge[] = []
@@ -320,10 +342,16 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     const to = byId.get(pair.to)
     /* istanbul ignore next -- the aggregation only records known endpoints */
     if (from === undefined || to === undefined) continue
-    const geometry = curveBetween(from, to, pair.from <= pair.to ? 1 : -1)
     const direction: HiveDirection = pair.from === coordinator.id
       ? 'out'
       : pair.to === coordinator.id ? 'in' : 'peer'
+    // A peer edge would otherwise pass straight through the hub, whose caption
+    // lives inside its circle; it arcs wide enough to clear it.
+    const geometry = curveBetween(from, to, pair.from <= pair.to ? 1 : -1, direction === 'peer')
+    const label = pair.newestSeq === newestSeq && (direction !== 'peer' || geometry.length >= EDGE_LABEL_MIN_LENGTH)
+      ? edgeLabelAt(geometry, centerX, centerY)
+      : null
+
     // Waiting describes this aggregate, not the member's own record: an edge
     // that carries posts is involvement, even when the recipient never posted
     // (a group of waiting members is addressed by the coordinator all the time).
@@ -345,8 +373,11 @@ export function hiveLayout(input: HiveInput): HiveGraph {
       failed: pair.reason !== null,
       reason: pair.reason,
       waiting,
-      labelX: round(geometry.labelX),
-      labelY: round(geometry.labelY),
+      // Beside the curve, never on it: the label turns ninety degrees off the
+      // edge's direction, on the side away from the hub, and then far enough
+      // from the hub that no caption inside it can reach.
+      labelX: label?.x ?? null,
+      labelY: label?.y ?? null,
     })
   }
 
@@ -371,10 +402,67 @@ export function hiveLayout(input: HiveInput): HiveGraph {
 
 /** Widest a caption may get, in characters. */
 export const SUBTITLE_MAX_CHARS = 18
-/** Narrowest a caption may get, in characters. */
-export const SUBTITLE_MIN_CHARS = 8
+/** Narrowest a caption may get, in characters; below this it is omitted. */
+export const SUBTITLE_MIN_CHARS = 0
 /** Horizontal room one character takes at the caption's size, in viewbox units. */
 const CHAR_WIDTH = 5.8
+
+/**
+ * Caption character budget inside the coordinator's circle.
+ *
+ * Every edge starts at the hub's rim, so a hub caption cannot hang outside it
+ * without sitting in some spoke's corridor; it lives inside the disc instead.
+ */
+export const HUB_CAPTION_CHARS = 7
+
+/** How far a caption sits from its circle's edge, in viewbox units. */
+const CAPTION_OFFSET = 10
+/** Line height between a caption's title and its subtitle. */
+const CAPTION_LINE = 13
+/** How far outside the circle a badge's centre sits. */
+const BADGE_GAP = 10
+
+/**
+ * Where a node's badge sits.
+ *
+ * A ring node's badge goes outward, sixty degrees off its outward radial, so it
+ * is neither on the corridor toward the centre nor in the caption's band. The
+ * coordinator has no outward side and every edge starts at its rim, so its badge
+ * sits inside its own circle, where no stroke can reach it.
+ * @param node - the node, already given its caption side.
+ * @param centerX - the ring centre.
+ * @param centerY - the ring centre.
+ * @returns the badge centre, relative to the node.
+ */
+function badgeAt(
+  node: UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' },
+  centerX: number,
+  centerY: number,
+): { x: number, y: number } {
+  if (node.kind === 'coordinator') return { x: round(node.radius * 0.6), y: round(-node.radius * 0.6) }
+  const outward = Math.atan2(node.y - centerY, node.x - centerX)
+  // The caption occupies the outward side, so the badge turns off it.
+  const angle = outward + (node.labelSide === 'above' ? -1 : 1) * (Math.PI / 3)
+  const distance = node.radius + BADGE_GAP
+  return {
+    x: round(Math.cos(angle) * distance),
+    y: round(Math.sin(angle) * distance),
+  }
+}
+
+/**
+ * The vertical band one node's caption occupies, relative to its centre.
+ * @param node - the node with its caption side.
+ * @returns the band's top and bottom offsets.
+ */
+function captionBand(node: UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' }): { top: number, bottom: number } {
+  const near = node.radius + CAPTION_OFFSET
+  const far = near + CAPTION_LINE
+  if (node.labelSide === 'inside') return { top: -2, bottom: 19 }
+  return node.labelSide === 'above'
+    ? { top: -far - 8, bottom: -near + 2 }
+    : { top: near - 8, bottom: far + 2 }
+}
 
 /**
  * How many characters a node's caption may use before it would touch another
@@ -388,14 +476,22 @@ const CHAR_WIDTH = 5.8
  * @param others - every node, including this one.
  * @returns the character budget, between the two bounds.
  */
-function labelCharsFor(node: UnmeasuredNode, others: readonly UnmeasuredNode[]): number {
-  const bandTop = node.radius + 15 - 10
-  const bandBottom = node.radius + 26 + 4
+function labelCharsFor(
+  node: UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' },
+  others: ReadonlyArray<UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' }>,
+): number {
+  const band = captionBand(node)
+  const bandTop = band.top
+  const bandBottom = band.bottom
   let half = Number.POSITIVE_INFINITY
   for (const other of others) {
     if (other.id === node.id) continue
     const dy = other.y - node.y
     const radius = other.radius + 5
+    // Two captions on the same line share the space between their nodes.
+    const otherBand = captionBand(other)
+    const bandOverlap = !(other.y + otherBand.bottom < node.y + bandTop || other.y + otherBand.top > node.y + bandBottom)
+    if (bandOverlap) half = Math.min(half, Math.abs(other.x - node.x) / 2 - 3)
     if (dy + radius < bandTop || dy - radius > bandBottom) continue
     // Vertical distance from that circle's centre to the caption band.
     const gap = dy < bandTop ? bandTop - dy : dy - bandBottom
@@ -403,7 +499,41 @@ function labelCharsFor(node: UnmeasuredNode, others: readonly UnmeasuredNode[]):
     half = Math.min(half, Math.abs(other.x - node.x) - reach - 4)
   }
   const budget = half === Number.POSITIVE_INFINITY ? SUBTITLE_MAX_CHARS : Math.floor((half * 2) / CHAR_WIDTH)
-  return Math.max(SUBTITLE_MIN_CHARS, Math.min(SUBTITLE_MAX_CHARS, budget))
+  if (budget < 6) return 0
+  return Math.min(SUBTITLE_MAX_CHARS, budget)
+}
+
+/**
+ * Where the newest-edge sequence label goes.
+ *
+ * The label sits beside the curve, never on it, and never inside the hub's
+ * caption: the offset direction is chosen away from the centre, then pushed out
+ * until it clears the hub's disc.
+ * @param curve - the edge's geometry.
+ * @param centerX - the ring centre.
+ * @param centerY - the ring centre.
+ * @returns the label position.
+ */
+function edgeLabelAt(curve: Curve, centerX: number, centerY: number): { x: number, y: number } {
+  // The side farther from the hub: a peer edge can wrap around the hub, and a
+  // label on the wrapped side would land inside its circle.
+  const at = (sign: number): number => Math.hypot(
+    curve.labelX + curve.normalX * EDGE_LABEL_GAP * sign - centerX,
+    curve.labelY + curve.normalY * EDGE_LABEL_GAP * sign - centerY,
+  )
+  const sign = at(1) >= at(-1) ? 1 : -1
+  let x = curve.labelX + curve.normalX * EDGE_LABEL_GAP * sign
+  let y = curve.labelY + curve.normalY * EDGE_LABEL_GAP * sign
+  // Away from the hub when the first spot is still inside its reach, and only
+  // while that keeps moving outward: pushing blindly could cross the curve.
+  for (let step = 0; step < 3 && Math.hypot(x - centerX, y - centerY) < 82; step += 1) {
+    const nextX = x + curve.normalX * EDGE_LABEL_GAP * sign
+    const nextY = y + curve.normalY * EDGE_LABEL_GAP * sign
+    if (Math.hypot(nextX - centerX, nextY - centerY) <= Math.hypot(x - centerX, y - centerY)) break
+    x = nextX
+    y = nextY
+  }
+  return { x: round(x), y: round(y) }
 }
 
 /**
@@ -490,11 +620,21 @@ function aggregate(
   return pairs
 }
 
+/** How far the newest-edge label sits off its curve, in viewbox units. */
+const EDGE_LABEL_GAP = 20
+/** Below this curve length a peer edge has no room for the label beside it. */
+const EDGE_LABEL_MIN_LENGTH = 70
+
 /** A quadratic curve and its midpoint. */
 interface Curve {
   readonly path: string
   readonly labelX: number
   readonly labelY: number
+  /** Unit normal of the curve's direction, for the label's offset. */
+  readonly normalX: number
+  readonly normalY: number
+  /** Which side the curve bulges toward, along that normal. */
+  readonly bulge: number
   /** Length of the chord the curve spans, used by the draw-in animation. */
   readonly length: number
 }
@@ -506,13 +646,21 @@ interface Curve {
  * @param side - which way to bend; opposite for the reverse pair, so both read.
  * @returns the path and the label point.
  */
-function curveBetween(from: HiveNode, to: HiveNode, side: number): Curve {
+function curveBetween(from: HiveNode, to: HiveNode, side: number, aroundHub: boolean): Curve {
   const dx = to.x - from.x
   const dy = to.y - from.y
   const length = Math.hypot(dx, dy)
   /* istanbul ignore next -- two distinct nodes are never at the same point */
   if (length === 0) {
-    return { path: `M ${String(from.x)} ${String(from.y)}`, labelX: from.x, labelY: from.y, length: 0 }
+    return {
+      path: `M ${String(from.x)} ${String(from.y)}`,
+      labelX: from.x,
+      labelY: from.y,
+      length: 0,
+      normalX: 0,
+      normalY: -1,
+      bulge: 0,
+    }
   }
   const ux = dx / length
   const uy = dy / length
@@ -520,7 +668,7 @@ function curveBetween(from: HiveNode, to: HiveNode, side: number): Curve {
   const startY = from.y + uy * (from.radius + 4)
   const endX = to.x - ux * (to.radius + 4)
   const endY = to.y - uy * (to.radius + 4)
-  const bend = Math.min(46, length * 0.16) * side
+  const bend = (aroundHub ? Math.min(96, length * 0.36) : Math.min(46, length * 0.16)) * side
   const controlX = (startX + endX) / 2 - uy * bend
   const controlY = (startY + endY) / 2 + ux * bend
   return {
@@ -529,5 +677,8 @@ function curveBetween(from: HiveNode, to: HiveNode, side: number): Curve {
     labelX: (startX + 2 * controlX + endX) / 4,
     labelY: (startY + 2 * controlY + endY) / 4,
     length: Math.hypot(endX - startX, endY - startY),
+    normalX: -uy,
+    normalY: ux,
+    bulge: bend,
   }
 }
