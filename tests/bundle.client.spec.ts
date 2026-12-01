@@ -920,6 +920,48 @@ describe('the built browser half', () => {
     expect(entering(afterNewPair)).toEqual(['lead->beta'])
   })
 
+  it('labels exactly one edge with the newest sequence', () => {
+    const body = BODY
+    const swarm = body.swarm!
+    // One rebuilt post, addressed to four members: four aggregates share its seq.
+    const broadcast: SnapshotBody = {
+      ...body,
+      swarm: {
+        ...swarm,
+        members: ['alpha', 'beta', 'gamma', 'delta'].map((name, index) => ({
+          ...swarm.members[0]!,
+          name,
+          state: 'waiting' as const,
+          // A member that posted is never folded into the waiting group, so the
+          // broadcast gets four separate edges to choose from.
+          posts: { count: 1, lastAt: 1_699_999_000_000, lastSeq: 1, lastText: 'hi' },
+          createdAt: swarm.members[0]!.createdAt + index,
+        })),
+        posts: [{
+          seq: 1,
+          from: 'lead',
+          to: ['alpha', 'beta', 'gamma', 'delta'],
+          text: 'kickoff',
+          truncated: false,
+          time: 1_700_000_000_000,
+          notice: false,
+          delivery: [],
+        }],
+      },
+    }
+    const view = mount(broadcast)
+    view.tab('graph')
+    const tree = view.tree
+    const edges = allByClass(tree, 'sb-hiveEdgeGroup')
+    expect(edges).toHaveLength(4)
+    // One flow, one label, and the other three stay solid.
+    const labels = allByClass(tree, 'sb-hiveSeq')
+    expect(labels.map(label => textOf(label))).toEqual(['#1'])
+    const paths = allByClass(tree, 'sb-hiveEdge')
+    expect(paths.filter(path => path.props['data-animated'] === 'true')).toHaveLength(1)
+    expect(paths.filter(path => path.props['data-dash'] === 'none')).toHaveLength(4)
+  })
+
   it('selects a member node into a card and opens its session', () => {
     const opened: string[] = []
     const view = mount(BODY, opened)

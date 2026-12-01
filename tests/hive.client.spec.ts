@@ -406,6 +406,67 @@ describe('hiveLayout positions', () => {
   })
 })
 
+describe('hiveLayout newest edge', () => {
+  it('marks exactly one edge when a post has four recipients', () => {
+    const swarm = waitingSwarmOf(4)
+    const posts = [postView({ seq: 1, from: 'lead', to: ['m0', 'm1', 'm2', 'm3'] })]
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true })
+    const newest = graph.edges.filter(edge => edge.newest)
+    expect(newest).toHaveLength(1)
+    // The first recipient in the post's own order wins, deterministically.
+    expect(newest[0]?.id).toBe('lead->m0')
+    expect(graph.edges.filter(edge => edge.labelX !== null)).toHaveLength(1)
+    expect(graph.edges.filter(edge => edge.seq === 1 && edge.newest)).toHaveLength(1)
+    // Everything else keeps its ordinary paint: solid, direction-coloured.
+    for (const edge of graph.edges) {
+      if (edge.newest) continue
+      expect(edge.style.dash).toBe('none')
+      expect(edge.style.tone).toBe('accent')
+      expect([edge.labelX, edge.labelY]).toEqual([null, null])
+    }
+  })
+
+  it('picks the later post when two posts land on different pairs', () => {
+    const swarm = waitingSwarmOf(3)
+    const posts = [
+      postView({ seq: 1, from: 'lead', to: ['m0'] }),
+      postView({ seq: 2, from: 'lead', to: ['m2'] }),
+    ]
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true })
+    const newest = graph.edges.filter(edge => edge.newest).map(edge => edge.id)
+    expect(newest).toEqual(['lead->m2'])
+    expect(graph.edges.find(edge => edge.id === 'lead->m0')?.newest).toBe(false)
+  })
+
+  it('flows only the newest edge and leaves the waiting aggregate dashed', () => {
+    const swarm = waitingSwarmOf(4)
+    const posts = [
+      postView({ seq: 1, from: 'lead', to: ['m0'] }),
+      postView({ seq: 2, from: 'lead', to: ['m1'] }),
+    ]
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true })
+    const animated = graph.edges.filter(edge => edge.style.animated)
+    expect(animated.map(edge => edge.id)).toEqual(['lead->m1'])
+    expect(animated[0]?.style.dash).toBe('none')
+    // A zero-post aggregate keeps the dashed grey paint the contract reserves.
+    expect(edgeStyle({ direction: 'out', failed: false, waiting: true, count: 1, newest: false }))
+      .toMatchObject({ tone: 'grey', dash: 'waiting', opacity: EDGE_OPACITY_WAITING })
+  })
+
+  it('keeps a rim-to-rim spoke of at least 36 units at every ring size', () => {
+    for (let count = 1; count <= 8; count += 1) {
+      const swarm = waitingSwarmOf(count)
+      for (const expanded of [false, true]) {
+        const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [], expanded })
+        const hubTrim = graph.nodes.find(node => node.kind === 'coordinator')!.radius + 4
+        const memberTrim = graph.nodes.find(node => node.kind === 'member' || node.kind === 'group')!.radius + 4
+        const gap = graph.ring - hubTrim - memberTrim
+        expect(gap, `${String(count)} ring nodes`).toBeGreaterThanOrEqual(36)
+      }
+    }
+  })
+})
+
 describe('hiveLayout caption order and hub bands', () => {
   /** The hub's avatar band, in viewbox units. */
   function hubAvatarBox(node: Node): Box {

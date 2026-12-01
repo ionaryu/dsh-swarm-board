@@ -15,11 +15,17 @@ import type {
 
 /** Width the layout is designed for, in viewbox units. */
 export const HIVE_WIDTH = 640
-/** Height the layout is designed for, in viewbox units. */
-export const HIVE_HEIGHT = 360
+/**
+ * Height the layout is designed for, in viewbox units.
+ *
+ * A ring node's caption needs 57 units above it (and 59 below), so the taller box
+ * is what lets the ring hold a 36-unit spoke between the rim of the hub and the
+ * rim of a member without a caption leaving the drawing.
+ */
+export const HIVE_HEIGHT = 400
 /** The centre the coordinator sits on. */
 export const HIVE_CENTER_X = 320
-export const HIVE_CENTER_Y = 172
+export const HIVE_CENTER_Y = 200
 /** Radius of a member (or group) circle. */
 export const HIVE_NODE_RADIUS = 26
 /** Radius of the coordinator node, which reads as the bigger centre. */
@@ -43,7 +49,7 @@ export const HUB_CAPTION_CHARS = 12
  * waiting group's caption on the coordinator's badge and left the only edge as a
  * stub hidden under both circles.
  */
-export const HIVE_MIN_RING = 104
+export const HIVE_MIN_RING = 114
 /** Ring radius for the first node; it grows from here with the roster. */
 export const HIVE_FIRST_RING = HIVE_MIN_RING
 /** Added to the ring radius per ring node, so a full ring keeps its gaps. */
@@ -51,7 +57,8 @@ export const HIVE_RING_STEP = 4
 /** Ring node count past which the ring stops growing. */
 export const HIVE_MAX_RING = 8
 /** Largest ring the viewbox can hold with a caption above the top node. */
-export const HIVE_MAX_RING_RADIUS = 108
+/* istanbul ignore next -- documented bound, asserted by the geometry tests */
+export const HIVE_MAX_RING_RADIUS = 126
 /** Id of the node that stands in for the members collapsed into a group. */
 export const GROUP_ID = '__waiting'
 /** Members with no posts that are folded into the group, at least. */
@@ -417,6 +424,10 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     if (post.notice) continue
     if (newestSeq === null || post.seq > newestSeq) newestSeq = post.seq
   }
+  // One edge, not every edge that shares the newest post: a post to four
+  // recipients produces four aggregates with the same seq, and only the first
+  // recipient in the post's own order carries the flow and the label.
+  const newestKey = pickNewestEdge(input.posts, newestSeq, pairs, groupedIds)
   for (const [key, pair] of pairs) {
     const from = byPlaced.get(pair.from)
     const to = byPlaced.get(pair.to)
@@ -428,14 +439,15 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     const direction: HiveDirection = pair.from === coordinator.id
       ? 'out'
       : pair.to === coordinator.id ? 'in' : 'peer'
-    const label = pair.newestSeq === newestSeq && (direction !== 'peer' || geometry.length >= EDGE_LABEL_MIN_LENGTH)
+    const isNewest = key === newestKey
+    const label = isNewest && (direction !== 'peer' || geometry.length >= EDGE_LABEL_MIN_LENGTH)
       ? edgeLabelAt(geometry, centerX, centerY)
       : null
     // Waiting describes this aggregate, not the member's own record: an edge
     // that carries posts is involvement, even when the recipient never posted
     // (a group of waiting members is addressed by the coordinator all the time).
     const waiting = pair.count === 0
-    const newest = newestSeq !== null && pair.newestSeq === newestSeq
+    const newest = isNewest
     const style = edgeStyle({ direction, failed: pair.reason !== null, waiting, count: pair.count, newest })
     edges.push({
       id: `${pair.from}->${pair.to}`,
@@ -551,6 +563,8 @@ interface CaptionPlacement {
 
 /** Gap between a side caption and its circle's rim, in viewbox units. */
 const CAPTION_SIDE_GAP = 8
+/** Characters a caption keeps when its full budget would touch something. */
+const CAPTION_NARROW_CHARS = 8
 
 /**
  * Choose a node's caption side, anchor and budget.
@@ -600,9 +614,12 @@ function chooseCaption(
   candidates.push({ labelSide: outward, labelChars: labelCharsFor({ ...node, labelSide: outward }, measured), captionX: 0, captionAnchor: 'middle' })
   candidates.push({ labelSide: other, labelChars: labelCharsFor({ ...node, labelSide: other }, measured), captionX: 0, captionAnchor: 'middle' })
 
-  let best: CaptionPlacement | null = null
-  for (const candidate of candidates) {
-    if (candidate.labelChars === 0) continue
+  /**
+   * Whether one candidate's caption fits the drawing.
+   * @param candidate - the placement to test.
+   * @returns whether every line stays inside, off the edges and off every circle.
+   */
+  const fits = (candidate: CaptionPlacement): boolean => {
     const placed: HiveNode = {
       ...node,
       ...candidate,
@@ -616,10 +633,20 @@ function chooseCaption(
     const clearCircles = boxes.every(box => nodes.every(entry => entry.id === node.id
       ? !boxHitsOwnCircle(box, node)
       : !circleHits(box, entry)))
-    if (inside && clearEdges && clearCircles) return candidate
-    if (best === null || candidate.labelChars > best.labelChars) best = candidate
+    return inside && clearEdges && clearCircles
   }
-  return best ?? { labelSide: outward, labelChars: 0, captionX: 0, captionAnchor: 'middle' }
+  for (const candidate of candidates) {
+    if (candidate.labelChars === 0) continue
+    if (fits(candidate)) return candidate
+  }
+  // A crowded ring can still host a shortened caption; only when even that
+  // would touch something does the node go without one, keeping the tooltip.
+  for (const candidate of candidates) {
+    if (candidate.labelChars === 0) continue
+    const short = { ...candidate, labelChars: Math.min(candidate.labelChars, CAPTION_NARROW_CHARS) }
+    if (fits(short)) return short
+  }
+  return { labelSide: outward, labelChars: 0, captionX: 0, captionAnchor: 'middle' }
 }
 
 /** Whether a box touches the node's own drawn circle. */
@@ -680,6 +707,41 @@ function labelCharsFor(
   const budget = half === Number.POSITIVE_INFINITY ? SUBTITLE_MAX_CHARS : Math.floor((half * 2) / CHAR_WIDTH)
   if (budget < 6) return 0
   return Math.min(SUBTITLE_MAX_CHARS, budget)
+}
+
+/**
+ * The one edge that carries the newest styling.
+ *
+ * A post with several recipients aggregates into several edges that all share
+ * its seq, so the choice is made by the post's own recipient order: the first
+ * recipient that produced a drawn edge wins. A post whose pairs are all gone
+ * falls back to the first aggregate that still carries the newest seq.
+ * @param posts - the board window.
+ * @param newestSeq - the newest real post's sequence, or null.
+ * @param pairs - the aggregates, in insertion order.
+ * @param groupedIds - names folded into the group node.
+ * @returns the winning pair's key, or null when there is no newest post.
+ */
+function pickNewestEdge(
+  posts: readonly SnapshotPost[],
+  newestSeq: number | null,
+  pairs: ReadonlyMap<string, Pair>,
+  groupedIds: ReadonlySet<string>,
+): string | null {
+  if (newestSeq === null) return null
+  const endpoint = (name: string): string => groupedIds.has(name) ? GROUP_ID : name
+  for (const post of posts) {
+    if (post.notice || post.seq !== newestSeq) continue
+    const from = endpoint(post.from)
+    for (const recipient of post.to) {
+      const key = `${from}->${endpoint(recipient)}`
+      if (pairs.has(key)) return key
+    }
+  }
+  for (const [key, pair] of pairs) {
+    if (pair.newestSeq === newestSeq) return key
+  }
+  return null
 }
 
 /** How far the newest-edge label sits off its curve, in viewbox units. */
