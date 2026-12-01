@@ -11,11 +11,12 @@
  * from the vendored package unchanged.
  * @module dsh-swarm-board/client/graph/TasksGraph
  */
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CardBar, CardTop, cx } from './tasks-card.tsx'
 import { styles } from './styles.ts'
 import type { TasksAgentNode, TasksEdge, TasksNode } from './tasks-model.ts'
-import type { GraphBox, GraphLayout } from './tasks-graph-layout.ts'
+import { GRAPH_FIT_MIN_SCALE, GRAPH_NODE_H, GRAPH_NODE_W, GRAPH_PAD, type GraphBox, type GraphLayout } from './tasks-graph-layout.ts'
+import { fitTransform, type ViewTransform } from './tasks-view-glide.ts'
 
 /** One edge as the canvas draws it. */
 export interface DrawnEdge extends TasksEdge {
@@ -23,6 +24,41 @@ export interface DrawnEdge extends TasksEdge {
   readonly path: string
   readonly fromBox: GraphBox
   readonly toBox: GraphBox
+}
+
+/**
+ * The inner layer's CSS transform: the fit's translation and scale.
+ *
+ * The layout's boxes are in unscaled units, so scaling the INNER layer keeps
+ * every card's text at its design ratio and leaves the outer canvas, its hit
+ * areas and the selection card in page pixels.
+ * @param layout - the laid-out tree.
+ * @param viewport - the measured canvas viewport, in page pixels.
+ * @returns the CSS transform, or undefined before the first measure.
+ */
+export function innerTransform(
+  layout: GraphLayout,
+  viewport: { readonly width: number, readonly height: number } | undefined,
+): { readonly css: string, readonly view: ViewTransform } | undefined {
+  if (viewport === undefined || viewport.width <= 0 || viewport.height <= 0) return undefined
+  if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return undefined
+  const view = fitTransform({
+    containerW: viewport.width,
+    containerH: viewport.height,
+    layoutW: layout.width,
+    layoutH: layout.height,
+    pad: GRAPH_PAD,
+    minContentW: GRAPH_NODE_W,
+    minContentH: GRAPH_NODE_H,
+    margin: FIT_MARGIN,
+    minScale: GRAPH_FIT_MIN_SCALE,
+    maxScale: FIT_MAX_SCALE,
+  })
+  if (view === undefined) return undefined
+  return {
+    css: `translate(${String(Math.round(view.x))}px, ${String(Math.round(view.y))}px) scale(${String(Math.round(view.k * 1000) / 1000)})`,
+    view,
+  }
 }
 
 /** The graph's props. */
@@ -49,7 +85,18 @@ export interface TasksGraphProps {
   /** Which card is hovered, for the edge dimming. */
   readonly hovered: string | null
   readonly onHover: (id: string | null) => void
+  /**
+   * The measured canvas viewport, in page pixels. The panel leaves this out and
+   * the canvas measures itself; a test passes it so the fit is checkable
+   * without a layout engine.
+   */
+  readonly viewport?: { readonly width: number, readonly height: number }
 }
+
+/** Upper bound of the auto-fit scale: a two-node tree never balloons past it. */
+const FIT_MAX_SCALE = 1.3
+/** Breathing room the fit leaves around the content box, per axis. */
+const FIT_MARGIN = 24
 
 /** How far an edge leaves a card before it bends. */
 const EDGE_STUB = 18
@@ -191,6 +238,27 @@ function NodeCard(node: TasksNode, props: TasksGraphProps, box: GraphBox): React
  * @returns the canvas element.
  */
 export function TasksGraph(props: TasksGraphProps): ReactNode {
+  const canvasRef = useRef<HTMLDivElement | null>(null)
+  const [measured, setMeasured] = useState<{ width: number, height: number } | undefined>(props.viewport)
+  // The fit needs the container's size: it is measured once on mount and again
+  // whenever the panel is resized, so a narrow panel keeps its tree readable.
+  useEffect(() => {
+    const node = canvasRef.current
+    if (node === null || typeof ResizeObserver === 'undefined') return
+    const apply = (width: number, height: number): void => {
+      setMeasured({ width: Math.round(width), height: Math.round(height) })
+    }
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect
+      if (box !== undefined) apply(box.width, box.height)
+    })
+    observer.observe(node)
+    apply(node.clientWidth, node.clientHeight)
+    return () => { observer.disconnect() }
+  }, [])
+  // A settled fit: the transform is written, never tweened here, so a user's
+  // reduced-motion preference has nothing to switch off.
+  const fitted = innerTransform(props.layout, props.viewport ?? measured)
   const edges: DrawnEdge[] = []
   for (const edge of props.edges) {
     const fromBox = props.layout.boxes.get(edge.from)
@@ -204,10 +272,14 @@ export function TasksGraph(props: TasksGraphProps): ReactNode {
   }
   return (
     <div className={cx(styles.graphView)} data-mode="hive">
-      <div className={cx(styles.canvas)}>
+      <div className={cx(styles.canvas)} ref={canvasRef} data-fit={fitted === undefined ? 'pending' : 'settled'}>
         <div
           className={cx(styles.canvasInner)}
-          style={{ width: `${String(props.layout.width)}px`, height: `${String(props.layout.height)}px` }}
+          style={{
+            width: `${String(props.layout.width)}px`,
+            height: `${String(props.layout.height)}px`,
+            ...(fitted === undefined ? {} : { transform: fitted.css }),
+          }}
         >
           <svg className={styles.edges} width={props.layout.width} height={props.layout.height} aria-hidden="true">
             {edges.map(edge => (

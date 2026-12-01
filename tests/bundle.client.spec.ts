@@ -67,6 +67,10 @@ function fakeLocale() {
 
 /** Persistent hook slots for one mount. */
 let slots: unknown[] = []
+/** The root frame's slots: only they are seeded with the panel's first state. */
+let rootSlots: unknown[] = []
+/** Hook slots of one nested component, keyed by its function. */
+const nestedSlots = new Map<unknown, { slots: unknown[], index: number }>()
 /** Index of the hook the current render is at. */
 let slot = 0
 /** The panel state the first `useState` is seeded with, on the first render only. */
@@ -80,7 +84,7 @@ const react = {
   useState(initial: unknown): [unknown, (next: unknown) => void] {
     const index = slot
     slot += 1
-    if (!(index in slots)) slots[index] = index === 0 && seed !== undefined ? seed : initial
+    if (!(index in slots)) slots[index] = index === 0 && seed !== undefined && slots === rootSlots ? seed : initial
     const value = slots[index]
     return [value, (next: unknown) => {
       slots[index] = typeof next === 'function' ? (next as (previous: unknown) => unknown)(slots[index]) : next
@@ -90,7 +94,12 @@ const react = {
     return factory()
   },
   useEffect(): void {
-    // The poll loop has its own tests; a render here must not start one.
+    // The poll loop has its own tests; a render here must not start one. A
+    // nested component's measurement effect is a no-op here too: the harness
+    // has no layout engine, so a test passes the viewport in instead.
+  },
+  useRef(initial: unknown): { current: unknown } {
+    return { current: initial }
   },
 }
 
@@ -145,10 +154,21 @@ function expand(node: unknown): unknown {
   const element = node as Element
   if (typeof element.type === 'function') {
     const list = Array.isArray(element.children) ? element.children : []
+    // A nested component gets its own hook frame: the panel's slots belong to
+    // the panel, and a card's hooks must not shift them.
+    const frame = nestedSlots.get(element.type) ?? { slots: [], index: 0 }
+    nestedSlots.set(element.type, frame)
+    const savedSlots = slots
+    const savedIndex = slot
+    slots = frame.slots
+    slot = 0
     const rendered = (element.type as (props: Record<string, unknown>) => unknown)({
       ...element.props,
       children: list.length === 0 ? undefined : list.length === 1 ? list[0] : list,
     })
+    frame.index = slot
+    slots = savedSlots
+    slot = savedIndex
     return expand(rendered)
   }
   const children = Array.isArray(element.children) ? element.children : []
@@ -338,6 +358,7 @@ function mount(body: SnapshotBody, opened: string[] = []) {
   const panel = entries[1]!
   const injected = panel.options.inject?.() ?? {}
   slots = []
+  rootSlots = slots
   slot = 0
   seed = { kind: 'ok', value: body }
   const render = (): unknown => {
@@ -856,8 +877,13 @@ describe('the built browser half', () => {
     // The vendored view is a child of the wrapper, not a sibling.
     const graphView = allByClass(wrapper!, 'sbx_graphView')
     expect(graphView).toHaveLength(1)
-    // Its canvas sits inside the view.
-    expect(allByClass(graphView[0]!, 'sbx_canvas')).toHaveLength(1)
+    // Its canvas sits inside the view, and reports that it has not been
+    // measured: the fit writes its transform once a ResizeObserver reports a
+    // real size (a test passes the viewport to the component instead).
+    const canvas = allByClass(graphView[0]!, 'sbx_canvas')
+    expect(canvas).toHaveLength(1)
+    expect(canvas[0]?.props['data-fit']).toBe('pending')
+    expect(byClass(graphView[0]!, 'sbx_canvasInner')).toBeDefined()
     // The harness has no layout engine, so the height strategy is asserted on
     // the stylesheet: the wrapper is a flex column with a real height, and the
     // view fills it. Without both, the vendored view computes height 0.
