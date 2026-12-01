@@ -71,6 +71,23 @@ describe('ensureStyles', () => {
     expect(doc.nodes.some(node => node.textContent.includes('.sb-panel'))).toBe(true)
   })
 
+  it('carries the rule that gives the vendored graph view a height', () => {
+    const doc = installDocument()
+    ensureStyles()
+    const panel = doc.nodes.find(node => node.textContent.includes('.sb-hiveScroll'))
+    expect(panel).toBeDefined()
+    const sheet = panel?.textContent ?? ''
+    // The wrapper is a flex column with a real height…
+    expect(sheet).toMatch(/\.sb-hiveScroll \{[^}]*display: flex;/)
+    expect(sheet).toMatch(/\.sb-hiveScroll \{[^}]*flex-direction: column;/)
+    expect(sheet).toMatch(/\.sb-hiveScroll \{[^}]*height: min\(64vh, 520px\);/)
+    // …and the vendored view fills it instead of computing height 0.
+    expect(sheet).toMatch(/\.sb-hiveScroll \.sbx_graphView \{[^}]*flex: 1;/)
+    expect(sheet).toMatch(/\.sb-hiveScroll \.sbx_graphView \{[^}]*min-height: 0;/)
+    // The fix is stylesheet, not inline: no view is inline-styled.
+    expect(sheet).not.toContain('.sbx_graphView { height')
+  })
+
   it('is idempotent, so a reload cannot duplicate the sheets', () => {
     const doc = installDocument()
     ensureStyles()

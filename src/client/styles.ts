@@ -458,12 +458,24 @@ const CSS = `
 .sb-hiveBody { display: flex; flex-direction: column; gap: 10px; }
 /* The canvas: a dotted grid with no frame, and real cards on top of it. */
 .sb-hiveScroll {
-  overflow: auto;
-  /* The canvas is sized by the tree; this is the floor that keeps a two-card
-     graph (hub plus one child row) clear of the ticker and the legend below. */
+  /* The vendored view is a flex child sized by flex:1 and min-height:0, and its
+     canvas is absolutely positioned inside it. A block wrapper gives that view
+     height 0, so it clips every card: the wrapper has to supply the height and
+     the column context, and the view then fills it. Overflow stays here, so a
+     tree deeper than the box scrolls instead of spilling onto the ticker. */
+  display: flex;
+  flex-direction: column;
+  height: min(64vh, 520px);
   min-height: 320px;
-  max-height: 62vh;
+  overflow: auto;
   padding-bottom: 4px;
+}
+.sb-hiveScroll .sbx_graphView {
+  flex: 1;
+  min-height: 0;
+}
+.sb-hiveScroll .sbx_canvas {
+  min-height: 100%;
 }
 .sb-hiveCanvas {
   position: relative;

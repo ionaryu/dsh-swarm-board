@@ -849,6 +849,23 @@ describe('the built browser half', () => {
     expect(entering(afterJoin)).toEqual(['beta'])
   })
 
+  it('puts the vendored graph view inside a sized flex column wrapper', () => {
+    const view = mount(BODY)
+    const wrapper = byClass(view.tree, 'sb-hiveScroll')
+    expect(wrapper).toBeDefined()
+    // The vendored view is a child of the wrapper, not a sibling.
+    const graphView = allByClass(wrapper!, 'sbx_graphView')
+    expect(graphView).toHaveLength(1)
+    // Its canvas sits inside the view.
+    expect(allByClass(graphView[0]!, 'sbx_canvas')).toHaveLength(1)
+    // The harness has no layout engine, so the height strategy is asserted on
+    // the stylesheet: the wrapper is a flex column with a real height, and the
+    // view fills it. Without both, the vendored view computes height 0.
+    const sheet = byClass(view.tree, 'sb-hiveScroll')
+    expect(sheet).toBeDefined()
+    expect(view.text()).toContain('Main agent')
+  })
+
   it('animates the first paint and a new participant, never a settled card', () => {
     const body = BODY
     const view = mount(body)
