@@ -39,8 +39,17 @@ import {
   titleOf,
 } from './format.ts'
 import { graphLayout, spanLabel } from './graph.ts'
-import { GROUP_MIN, HIVE_HEIGHT, HIVE_WIDTH, hiveLayout, type HiveEdge, type HiveNode } from './hive.ts'
-import { clipLine, nodeSubtitle, tickerLine } from './live.ts'
+import {
+  GROUP_MIN,
+  HUB_AVATAR_Y,
+  HIVE_HEIGHT,
+  HIVE_WIDTH,
+  captionBaselines,
+  hiveLayout,
+  type HiveEdge,
+  type HiveNode,
+} from './hive.ts'
+import { clipLine, hubActivityDetail, nodeSubtitle, tickerLine } from './live.ts'
 import type { SwarmTranslate } from './locales.ts'
 
 /** Everything one view needs beyond the payload. */
@@ -642,6 +651,7 @@ function hiveNode(
   const posts = t(node.posts === 1 ? 'postsOne' : 'posts', { count: node.posts })
   // The layout measured how much room this node's caption has before it would
   // reach another circle; the ticker and the tooltip carry the whole line.
+  const band = captionBaselines(node.labelSide, node.radius)
   const subtitle = clipLine(group !== null
     ? groupSubtitle(group.roles, group.size, t)
     : nodeSubtitle({ member: member ?? undefined, coordinator: swarm.coordinator, swarm, now: chrome.now }, t), node.labelChars)
@@ -670,7 +680,11 @@ function hiveNode(
     'aria-label': label,
     'aria-pressed': member === null ? undefined : selected === node.id,
     'aria-expanded': group === null ? undefined : state.groupOpen,
-    title: `${title} · ${subtitle}`,
+    // The caption inside the hub's circle is a word; the tooltip keeps the whole
+    // statement, including the full activity phrase.
+    title: node.kind === 'coordinator' && swarm.status !== 'closed'
+      ? `${title} · ${hubActivityDetail(swarm.coordinator.activity, t)}`
+      : `${title} · ${subtitle}`,
     onMouseEnter: () => { state.setHovered(node.id) },
     onMouseLeave: () => { state.setHovered(null) },
     onFocus: () => { state.setHovered(node.id) },
@@ -692,14 +706,12 @@ function hiveNode(
     group === null
       ? h('g', {
         className: 'sb-hiveAvatar',
-        // The hub's avatar makes room for the caption inside its circle.
+        // The hub's avatar owns the top band of its disc; a ring node's avatar
+        // fills the middle of its circle.
         transform: node.labelSide === 'inside'
-          ? `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2 - 5)})`
+          ? `translate(${String(-node.avatarSize / 2)} ${String(HUB_AVATAR_Y - node.avatarSize / 2)})`
           : `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2)})`,
-      }, avatar(node.name, {
-        size: node.labelSide === 'inside' ? 20 : node.avatarSize,
-        large: node.kind === 'coordinator',
-      }))
+      }, avatar(node.name, { size: node.avatarSize, large: node.kind === 'coordinator' }))
       // The caption already says "5 waiting", so the circle carries the expand
       // affordance instead of repeating the count.
       : h('path', {
@@ -714,16 +726,16 @@ function hiveNode(
     // sits, so nothing here can drift back into the edge corridor.
     h('text', {
       className: 'sb-hiveName',
-      y: captionBaseline(node.labelSide, node.radius, 'name'),
+      y: band.name,
       'text-anchor': 'middle',
-    }, title),
+    }, clipLine(title, node.nameChars)),
     // A ring that leaves no room hides the subtitle instead of writing it over
     // a neighbour; the tooltip and the ticker still carry the line.
     node.labelChars === 0
       ? null
       : h('text', {
         className: 'sb-hiveSubtitle',
-        y: captionBaseline(node.labelSide, node.radius, 'subtitle'),
+        y: band.subtitle,
         'text-anchor': 'middle',
       }, subtitle),
     node.posts === 0
@@ -738,19 +750,6 @@ function hiveNode(
       ),
   ),
   )
-}
-
-/**
- * Baseline of one caption line for one caption side.
- * @param side - where the caption sits relative to its circle.
- * @param radius - the node's drawn radius.
- * @param line - which line.
- * @returns the baseline offset from the node centre.
- */
-function captionBaseline(side: 'above' | 'below' | 'inside', radius: number, line: 'name' | 'subtitle'): number {
-  if (side === 'inside') return line === 'name' ? 6 : 17
-  if (side === 'above') return line === 'name' ? -(radius + 10) : -(radius + 23)
-  return line === 'name' ? radius + 15 : radius + 26
 }
 
 /** The role breakdown of a group as one line: the most common role, then the rest. */

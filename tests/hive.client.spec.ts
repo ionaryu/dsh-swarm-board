@@ -7,6 +7,10 @@ import { describe, expect, it } from 'vitest'
 import { memberView, postView, swarmView } from './fixtures.ts'
 import {
   GROUP_ID,
+  HUB_AVATAR_SIZE,
+  HUB_AVATAR_Y,
+  captionBaselines,
+  captionBoxes,
   GROUP_MIN,
   HIVE_MAX_RING_RADIUS,
   HIVE_MIN_RING,
@@ -283,38 +287,6 @@ interface Box {
   readonly y2: number
 }
 
-/** A box around one caption line, from its baseline and its character budget. */
-function lineBox(node: Node, chars: number, baseline: number): Box {
-  const half = Math.max(18, chars * 2.9)
-  return {
-    x1: node.x - half,
-    y1: node.y + baseline - 8,
-    x2: node.x + half,
-    y2: node.y + baseline + 2,
-  }
-}
-
-/** The two caption lines of one node, on the side the layout chose. */
-function captionBoxes(node: Node): Box[] {
-  const title = node.kind === 'group' ? `${String(node.group?.size ?? 0)} waiting` : `@${node.id}`
-  if (node.labelSide === 'inside') {
-    return [
-      lineBox(node, title.length, 6),
-      ...(node.labelChars === 0 ? [] : [lineBox(node, node.labelChars, 17)]),
-    ]
-  }
-  if (node.labelSide === 'above') {
-    return [
-      lineBox(node, title.length, -(node.radius + 10)),
-      ...(node.labelChars === 0 ? [] : [lineBox(node, node.labelChars, -(node.radius + 23))]),
-    ]
-  }
-  return [
-    lineBox(node, title.length, node.radius + 15),
-    ...(node.labelChars === 0 ? [] : [lineBox(node, node.labelChars, node.radius + 26)]),
-  ]
-}
-
 /** The post-count badge of one node, when it is drawn. */
 function badgeBox(node: Node): Box | null {
   if (node.posts === 0) return null
@@ -426,6 +398,60 @@ describe('hiveLayout positions', () => {
     const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
     expect(graph.nodes.map(node => node.id)).toEqual(['lead', 'parser'])
     expect(graph.members).toBe(1)
+  })
+})
+
+describe('hiveLayout caption order and hub bands', () => {
+  /** The hub's avatar band, in viewbox units. */
+  function hubAvatarBox(node: Node): Box {
+    return {
+      x1: node.x - HUB_AVATAR_SIZE / 2,
+      y1: node.y + HUB_AVATAR_Y - HUB_AVATAR_SIZE / 2,
+      x2: node.x + HUB_AVATAR_SIZE / 2,
+      y2: node.y + HUB_AVATAR_Y + HUB_AVATAR_SIZE / 2,
+    }
+  }
+
+  it('reads the title above the subtitle on both sides', () => {
+    const upper = layoutOf(['a', 'b', 'c', 'd']).nodes.find(node => node.labelSide === 'above')!
+    const lower = layoutOf(['a', 'b', 'c', 'd']).nodes.find(node => node.labelSide === 'below')!
+    expect(upper).toBeDefined()
+    expect(lower).toBeDefined()
+    for (const node of [upper, lower]) {
+      const band = captionBaselines(node.labelSide, node.radius)
+      // In screen coordinates a smaller y is higher up: the title is on top.
+      expect(band.name, node.id).toBeLessThan(band.subtitle)
+      const [title, subtitle] = captionBoxes(node)
+      expect(title).toBeDefined()
+      expect(subtitle).toBeDefined()
+      expect(title!.y2).toBeLessThanOrEqual(subtitle!.y1)
+    }
+  })
+
+  it('keeps the hub\'s avatar and caption bands apart', () => {
+    for (const count of [0, 1, 4, 8]) {
+      const swarm = waitingSwarmOf(count)
+      const graph = hiveLayout({
+        coordinator: swarm.coordinator,
+        members: swarm.members,
+        posts: Array.from({ length: count }, (_, index) => postView({ seq: index + 1, from: 'lead', to: [`m${String(index)}`] })),
+      })
+      const hub = graph.nodes.find(node => node.kind === 'coordinator')!
+      expect(hub.labelSide).toBe('inside')
+      const [name, subtitle] = captionBoxes(hub)
+      const avatar = hubAvatarBox(hub)
+      expect(name).toBeDefined()
+      expect(subtitle).toBeDefined()
+      expect(boxesOverlap(avatar, name!)).toBe(false)
+      expect(boxesOverlap(avatar, subtitle!)).toBe(false)
+      expect(boxesOverlap(name!, subtitle!)).toBe(false)
+      // Every band stays inside the disc.
+      for (const box of [avatar, name!, subtitle!]) {
+        for (const corner of [{ x: box.x1, y: box.y1 }, { x: box.x2, y: box.y1 }, { x: box.x1, y: box.y2 }, { x: box.x2, y: box.y2 }]) {
+          expect(Math.hypot(corner.x - hub.x, corner.y - hub.y)).toBeLessThanOrEqual(hub.radius)
+        }
+      }
+    }
   })
 })
 

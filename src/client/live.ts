@@ -92,9 +92,33 @@ export interface SubtitleInput {
  */
 export function nodeSubtitle(input: SubtitleInput, t: SwarmTranslate): string {
   if (input.swarm.status === 'closed') return t('statusClosed')
-  if (input.member === undefined) return t(activityKeyOf(input.coordinator.activity))
+  if (input.member === undefined) return t(hubActivityKey(input.coordinator.activity))
   return currentLine(input.member.current, input.now, t)
     ?? (input.member.state === 'running' ? t('stateRunning') : t('stateWaiting'))
+}
+
+/**
+ * The full sentence for the hub's activity, for the node's tooltip.
+ *
+ * The caption inside the hub's circle has room for a word, not a phrase, so the
+ * tooltip is where the whole statement stays readable.
+ * @param activity - the catalog's answer.
+ * @param t - translate function.
+ * @returns the full line.
+ */
+export function hubActivityDetail(activity: SnapshotSwarm['coordinator']['activity'], t: SwarmTranslate): string {
+  return t(activityKeyOf(activity))
+}
+
+/**
+ * Dictionary key of the hub's caption word.
+ * @param activity - the catalog's answer.
+ * @returns the key of the short form.
+ */
+function hubActivityKey(activity: SnapshotSwarm['coordinator']['activity']): SwarmKey {
+  if (activity === 'running') return 'activityRunning'
+  if (activity === 'inactive') return 'activityInactive'
+  return 'hubActivityUnknown'
 }
 
 /**

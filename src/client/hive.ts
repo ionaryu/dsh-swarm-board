@@ -1,36 +1,47 @@
 /**
- * The hive: a deterministic node-link view of the swarm.
+ * The hive graph's geometry: a pure layout of the swarm into nodes and edges.
  *
- * Every position is a function of the payload, so the same swarm always draws
- * the same graph and a test can assert exact coordinates. Nothing simulates
- * forces: the coordinator sits at the centre and the live members sit on one
- * ring at equal angles, starting at the top. Edges aggregate the posts that
- * actually happened — one per ordered pair of participants — so the drawing
- * states what the board recorded and nothing else.
- * @module dsh-swarm-board/client/hive
+ * Every coordinate is a function of the payload alone, so the same swarm always
+ * draws the same graph; the view only paints what this returns. Captions, badges
+ * and the newest post's sequence label are placed here too, because their
+ * positions have to stay clear of the circles and of every edge's corridor.
  */
+import type {
+  SnapshotMember,
+  SnapshotPost,
+  SnapshotRole,
+  SnapshotSwarm,
+} from '../snapshot-types.ts'
 
-import type { SnapshotMember, SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
-
-/** Viewbox the hive is drawn in; the SVG scales it to the panel width. */
+/** Width the layout is designed for, in viewbox units. */
 export const HIVE_WIDTH = 640
-/** Height of that viewbox, enough for the widest ring plus its labels. */
+/** Height the layout is designed for, in viewbox units. */
 export const HIVE_HEIGHT = 360
-/** Horizontal centre of the viewbox. */
+/** The centre the coordinator sits on. */
 export const HIVE_CENTER_X = 320
-/** Vertical centre of the viewbox, leaving room for the labels below the ring. */
 export const HIVE_CENTER_Y = 172
-/** Radius of one member node in viewbox units. */
+/** Radius of a member (or group) circle. */
 export const HIVE_NODE_RADIUS = 26
 /** Radius of the coordinator node, which reads as the bigger centre. */
-export const HIVE_COORDINATOR_RADIUS = 30
+export const HIVE_COORDINATOR_RADIUS = 44
+/** Avatar size inside the hub, and the band it owns at the top of the disc. */
+export const HUB_AVATAR_SIZE = 22
+/** Centre of the hub's avatar band, relative to the node centre. */
+export const HUB_AVATAR_Y = -18
+/** Baseline of the hub's name band. */
+export const HUB_NAME_Y = 7
+/** Baseline of the hub's subtitle band. */
+export const HUB_SUBTITLE_Y = 22
+/** Characters the hub's two caption lines may use inside its disc. */
+export const HUB_NAME_CHARS = 13
+export const HUB_CAPTION_CHARS = 12
 /**
  * Smallest ring the layout may place a node on.
  *
- * A ring node's label hangs below it, toward the coordinator, so the ring has to
- * clear the coordinator's circle plus that label, not just its radius: a single
- * ring node at a tighter radius put its caption on the coordinator's badge and
- * left the only edge as a hidden stub.
+ * A caption leaves its node outward, into the space beyond the ring, so the ring
+ * has to clear the hub's circle plus that caption: a tighter ring put a single
+ * waiting group's caption on the coordinator's badge and left the only edge as a
+ * stub hidden under both circles.
  */
 export const HIVE_MIN_RING = 104
 /** Ring radius for the first node; it grows from here with the roster. */
@@ -39,45 +50,60 @@ export const HIVE_FIRST_RING = HIVE_MIN_RING
 export const HIVE_RING_STEP = 4
 /** Ring node count past which the ring stops growing. */
 export const HIVE_MAX_RING = 8
-/** Largest ring the viewbox can hold with every label inside it. */
+/** Largest ring the viewbox can hold with a caption above the top node. */
 export const HIVE_MAX_RING_RADIUS = 108
-/** Node id of the collapsed waiting group; never a member name. */
+/** Id of the node that stands in for the members collapsed into a group. */
 export const GROUP_ID = '__waiting'
-/** Fewest never-posted members that collapse into one group node. */
+/** Members with no posts that are folded into the group, at least. */
 export const GROUP_MIN = 3
 
-/** Which way an edge runs relative to the coordinator. */
+/** Which way an edge points relative to the coordinator. */
 export type HiveDirection = 'out' | 'in' | 'peer'
 
-/** The waiting group a collapsed hive draws in place of its members. */
+/** One of the palette entries an edge can paint with. */
+export type HiveTone = 'accent' | 'back' | 'peer' | 'warn' | 'grey'
+
+/** One member count rolled up into the group node. */
+export interface HiveGroupRole {
+  readonly role: SnapshotRole
+  readonly count: number
+}
+
+/** The members collapsed into the group node. */
 export interface HiveGroup {
   readonly members: readonly SnapshotMember[]
   readonly size: number
-  /** How many of each role are in the group, most common first. */
-  readonly roles: ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }>
+  readonly roles: readonly HiveGroupRole[]
 }
 
-/** One node before its caption and badge are placed. */
-type UnmeasuredNode = Omit<HiveNode, 'labelChars' | 'labelSide' | 'badge'>
+/** Everything the view needs to paint one edge. */
+export interface HiveEdgeStyle {
+  readonly tone: HiveTone
+  readonly width: number
+  readonly opacity: number
+  readonly dash: 'none' | 'waiting'
+  readonly animated: boolean
+}
+
+/** One node before its caption budget is measured. */
+type UnmeasuredNode = Omit<HiveNode, 'labelChars' | 'nameChars' | 'labelSide' | 'badge'>
 
 /** One participant in the hive. */
 export interface HiveNode {
-  /** Board name, which is also the edge endpoint id. */
   readonly id: string
   readonly kind: 'coordinator' | 'member' | 'group'
   readonly name: string
-  /** `running` animates its ring; `waiting` draws a muted one. */
   readonly state: 'running' | 'waiting'
-  /** Posts this participant sent, from the payload's own stats. */
+  /** Posts this participant sent; the group reports none of its own. */
   readonly posts: number
   readonly x: number
   readonly y: number
   readonly radius: number
   /** Pixel size of the avatar drawn inside the node. */
   readonly avatarSize: number
-  /** Role of a member node; the coordinator has none. */
-  readonly role: string | null
-  /** The member this node stands for, or null for the coordinator. */
+  /** Characters the title may use before it would leave its band. */
+  readonly nameChars: number
+  readonly role: SnapshotRole | null
   readonly member: SnapshotMember | null
   /** The members collapsed into this node, when it is a group. */
   readonly group: HiveGroup | null
@@ -86,7 +112,8 @@ export interface HiveNode {
    *
    * A caption always leaves the ring outward: an upper node's caption sits above
    * it, a lower node's below it, so the corridor between the node and the centre
-   * — where every edge runs — stays clear.
+   * — where every edge runs — stays clear. The hub has no outward side, and every
+   * edge starts at its rim, so its caption sits inside its own circle.
    */
   readonly labelSide: 'above' | 'below' | 'inside'
   /** Where the post-count badge sits, relative to the node centre. */
@@ -94,144 +121,164 @@ export interface HiveNode {
   /**
    * Characters the subtitle may use before it would reach another node.
    *
-   * A caption hangs under its node, so on a crowded ring it has less room than
-   * on a small one; the view clips to this budget and keeps the whole line as
-   * the tooltip.
+   * Zero means the ring leaves no room, and the view omits the line rather than
+   * writing it over a neighbour.
    */
   readonly labelChars: number
 }
 
-/** One aggregated directed pair: every post from `from` to `to`. */
+/** One post window rolled up into an edge. */
 export interface HiveEdge {
   readonly id: string
   readonly from: string
   readonly to: string
   readonly direction: HiveDirection
-  /** Posts between this ordered pair. */
   readonly count: number
-  /** Stroke width, one of three steps. */
   readonly width: number
-  /** How this edge is painted. */
-  readonly style: EdgeStyle
-  /** Length of the drawn curve, for the draw-in animation. */
+  readonly style: HiveEdgeStyle
   readonly length: number
-  /** Quadratic path between the two node rims. */
   readonly path: string
-  /** The newest post on this edge is the newest post of the board. */
   readonly newest: boolean
-  /** That post's sequence, for the label. */
   readonly seq: number | null
-  /** At least one post on this edge failed to reach its recipient. */
   readonly failed: boolean
-  /** Why the newest failure happened, for the tooltip. */
   readonly reason: string | null
-  /** The recipient never posted, so the edge reads as waiting. */
+  /** The aggregate carries no posts at all, which is what a waiting edge means. */
   readonly waiting: boolean
-  /** Where the newest-post label sits, or null when the edge is too short to host one. */
+  /**
+   * Where the newest post's sequence label sits, or null when nothing on this
+   * edge is newest or the curve is too short to host the label beside it.
+   */
   readonly labelX: number | null
   readonly labelY: number | null
 }
 
-/** The whole drawing. */
+/** The whole graph. */
 export interface HiveGraph {
   readonly width: number
   readonly height: number
   readonly centerX: number
   readonly centerY: number
-  /** Ring radius the members were placed on. */
   readonly ring: number
-  /** Live members drawn, which is what the ring size followed. */
+  /** Members drawn, including those inside the group node. */
   readonly members: number
-  /** Members collapsed into the waiting group, or 0 when nothing is grouped. */
+  /** Members collapsed into the group node. */
   readonly grouped: number
-  /** The group the hive drew, when a group node is present. */
   readonly group: HiveGroup | null
   readonly nodes: readonly HiveNode[]
   readonly edges: readonly HiveEdge[]
   readonly newestSeq: number | null
-  /** How long the board's posts span, in milliseconds. */
+  /** Time between the oldest and newest post in the window. */
   readonly span: number
 }
 
-/** Inputs the hive draws from, all already on the snapshot. */
+/** What the layout draws. */
 export interface HiveInput {
   readonly coordinator: SnapshotSwarm['coordinator']
   readonly members: readonly SnapshotMember[]
   readonly posts: readonly SnapshotPost[]
+  /** The user opened the group, so every member gets its own node. */
+  readonly expanded?: boolean
   readonly width?: number
   readonly height?: number
-  /** Draw every member individually instead of collapsing the waiting ones. */
-  readonly expanded?: boolean
 }
 
-/** Round to a tenth, so a path string is stable and readable. */
+/** Which caption line a side's band holds first, from the outside inward. */
+export interface CaptionBand {
+  /** Baseline of the title line. */
+  readonly name: number
+  /** Baseline of the subtitle line. */
+  readonly subtitle: number
+}
+
+/** Round to a tenth, so coordinates stay small in the DOM. */
 function round(value: number): number {
   return Math.round(value * 10) / 10
 }
 
-/** Stroke width for one pair, in three steps. */
+/**
+ * Stroke width for one edge's post count.
+ * @param count - posts on the edge.
+ * @returns the width, in viewbox units.
+ */
 export function edgeWidth(count: number): number {
   if (count >= 4) return 2.5
   if (count >= 2) return 2
   return 1.5
 }
 
-/** Which paint one edge uses; the stylesheet owns the colour each one resolves to. */
-export type EdgeTone = 'accent' | 'back' | 'peer' | 'warn' | 'grey'
-
-/** How one edge is painted. */
-export interface EdgeStyle {
-  /** Colour family; the stylesheet maps it to a theme token. */
-  readonly tone: EdgeTone
-  /** Stroke width, by how many posts crossed the pair. */
-  readonly width: number
-  /** Stroke opacity; the only light one is the dashed waiting edge. */
-  readonly opacity: number
-  /** `none` draws a solid line; `waiting` draws the dashed one. */
-  readonly dash: 'none' | 'waiting'
-  /** The newest edge carries the flowing dash. */
-  readonly animated: boolean
-}
-
-/** Solid edges stay clearly visible; a waiting edge is the one muted line. */
+/** Opacity of an ordinary edge. */
 export const EDGE_OPACITY = 0.8
-/** A failed delivery reads at full strength. */
+/** Opacity of an edge whose delivery failed. */
 export const EDGE_OPACITY_FAILED = 0.9
-/** The dashed waiting edge is muted, but never invisible. */
+/** Opacity of an aggregate that carries no posts. */
 export const EDGE_OPACITY_WAITING = 0.35
 
-/**
- * The paint contract of one edge.
- *
- * Kept pure and separate from the stylesheet so a test can catch an edge that
- * would render invisible: a solid edge never takes the muted waiting tone, and
- * only the newest and waiting edges carry a dash.
- * @param input - direction, failure, waiting and weight of one pair.
- * @returns its tone, width, opacity, dash and whether it animates.
- */
-export function edgeStyle(input: {
+/** What one edge paints with. */
+export interface EdgeStyleInput {
   readonly direction: HiveDirection
   readonly failed: boolean
   readonly waiting: boolean
   readonly count: number
   readonly newest: boolean
-}): EdgeStyle {
+}
+
+/**
+ * Decide an edge's paint from its aggregate.
+ *
+ * Direction sets the tone, a failed delivery takes the warn tone, and a grey
+ * dashed stroke is reserved for an aggregate with no posts at all — posts sent
+ * to a member are involvement even when the member itself never posted.
+ * @param input - the aggregate's facts.
+ * @returns the paint the view maps onto tokens.
+ */
+export function edgeStyle(input: EdgeStyleInput): HiveEdgeStyle {
   const width = edgeWidth(input.count)
   const dash = input.waiting ? 'waiting' : 'none'
-  if (input.failed) {
-    return { tone: 'warn', width, opacity: EDGE_OPACITY_FAILED, dash, animated: input.newest }
-  }
-  if (input.waiting) {
-    return { tone: 'grey', width, opacity: EDGE_OPACITY_WAITING, dash, animated: input.newest }
-  }
-  const tone: EdgeTone = input.direction === 'out' ? 'accent' : input.direction === 'in' ? 'back' : 'peer'
+  if (input.failed) return { tone: 'warn', width, opacity: EDGE_OPACITY_FAILED, dash, animated: input.newest }
+  if (input.waiting) return { tone: 'grey', width, opacity: EDGE_OPACITY_WAITING, dash, animated: input.newest }
+  const tone = input.direction === 'out' ? 'accent' : input.direction === 'in' ? 'back' : 'peer'
   return { tone, width, opacity: EDGE_OPACITY, dash, animated: input.newest }
 }
 
 /**
- * Lay the swarm out as a hive.
- * @param input - coordinator, live-or-not members, posts and the viewbox size.
- * @returns nodes with exact positions and the aggregated edges.
+ * Baseline of each caption line for one caption side.
+ *
+ * The title always reads first and the subtitle second, whichever side the
+ * caption hangs on: above a circle that means the title is the topmost line, so
+ * it takes the farther baseline.
+ * @param side - where the caption sits relative to its circle.
+ * @param radius - the node's drawn radius.
+ * @returns the two baselines, relative to the node centre.
+ */
+export function captionBaselines(side: 'above' | 'below' | 'inside', radius: number): CaptionBand {
+  if (side === 'inside') return { name: HUB_NAME_Y, subtitle: HUB_SUBTITLE_Y }
+  if (side === 'above') return { name: -(radius + 23), subtitle: -(radius + 10) }
+  return { name: radius + 15, subtitle: radius + 26 }
+}
+
+/**
+ * The two caption lines of one node, in viewbox units.
+ * @param node - the node, with its caption side and budget.
+ * @returns the title's box and the subtitle's box, or just the title when the
+ * subtitle has no budget.
+ */
+export function captionBoxes(node: HiveNode): Array<{ x1: number, y1: number, x2: number, y2: number }> {
+  const band = captionBaselines(node.labelSide, node.radius)
+  const line = (chars: number, baseline: number) => {
+    const half = Math.max(18, chars * CHAR_WIDTH * 0.5)
+    return { x1: node.x - half, y1: node.y + baseline - 8, x2: node.x + half, y2: node.y + baseline + 2 }
+  }
+  const title = node.kind === 'group' ? 9 : node.name.length + 1
+  const boxes = [line(Math.min(title, node.nameChars), band.name)]
+  if (node.labelChars > 0) boxes.push(line(node.labelChars, band.subtitle))
+  return boxes
+}
+
+/**
+ * Lay the swarm out as a hive: the coordinator at the centre, everyone else on
+ * a ring around it, with the members that never posted folded into one node.
+ * @param input - the swarm and the board window to draw.
+ * @returns the graph the view paints.
  */
 export function hiveLayout(input: HiveInput): HiveGraph {
   const width = input.width ?? HIVE_WIDTH
@@ -269,16 +316,15 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     x: round(centerX),
     y: round(centerY),
     radius: HIVE_COORDINATOR_RADIUS,
-    avatarSize: 32,
+    avatarSize: HUB_AVATAR_SIZE,
     role: null,
     member: null,
     group: null,
   }
   const nodes: UnmeasuredNode[] = [coordinator]
-  const angleOf = (index: number): number => -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(slots, 1)
+  /** Angle of the ring slot, straight up for the first one. */
+  const angleOf = (index: number): number => -Math.PI / 2 + index * 2 * Math.PI / Math.max(slots, 1)
   ringed.forEach((member, index) => {
-    // Start at the top and go clockwise, so one member is always directly above
-    // the coordinator and the layout reads the same on every render.
     const angle = angleOf(index)
     nodes.push({
       id: member.name,
@@ -313,31 +359,12 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     })
   }
 
-  const withBudget = nodes.map(node => {
-    // Everything off the centre's horizontal line captions away from it; the hub
-    // has no outward side, and every edge starts at its rim, so its caption sits
-    // inside its own circle.
-    const labelSide = node.kind === 'coordinator'
-      ? 'inside' as const
-      : node.y < centerY ? 'above' as const : 'below' as const
-    const placement = { ...node, labelSide }
-    return {
-      ...placement,
-      labelChars: node.kind === 'coordinator'
-        ? HUB_CAPTION_CHARS
-        : labelCharsFor(placement, nodes.map(other => ({ ...other, labelSide }))),
-      badge: badgeAt(placement, centerX, centerY),
-    }
-  })
-  const byId = new Map(withBudget.map(node => [node.id, node]))
-  const pairs = aggregate(input.posts, withBudget, groupedIds)
-  const edges: HiveEdge[] = []
-  let newestSeq: number | null = null
-  for (const post of input.posts) {
-    if (post.notice) continue
-    if (newestSeq === null || post.seq > newestSeq) newestSeq = post.seq
-  }
-  for (const pair of pairs.values()) {
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const pairs = aggregate(input.posts, nodes, groupedIds)
+  // Captions are placed against the edges they could cross, so the curves come
+  // first: they depend only on the node positions.
+  const curves = new Map<string, Curve>()
+  for (const [key, pair] of pairs) {
     const from = byId.get(pair.from)
     const to = byId.get(pair.to)
     /* istanbul ignore next -- the aggregation only records known endpoints */
@@ -345,13 +372,52 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     const direction: HiveDirection = pair.from === coordinator.id
       ? 'out'
       : pair.to === coordinator.id ? 'in' : 'peer'
-    // A peer edge would otherwise pass straight through the hub, whose caption
-    // lives inside its circle; it arcs wide enough to clear it.
-    const geometry = curveBetween(from, to, pair.from <= pair.to ? 1 : -1, direction === 'peer')
+    curves.set(key, curveBetween(
+      from,
+      to,
+      pair.from <= pair.to ? 1 : -1,
+      direction === 'peer' ? { x: centerX, y: centerY } : undefined,
+    ))
+  }
+  const edgeSamples = [...curves.values()].flatMap(curve => sampleCurve(curve))
+  const placementOf = new Map<string, { labelSide: 'above' | 'below' | 'inside', labelChars: number }>()
+  for (const node of nodes) {
+    if (node.kind === 'coordinator') {
+      placementOf.set(node.id, { labelSide: 'inside', labelChars: HUB_CAPTION_CHARS })
+      continue
+    }
+    placementOf.set(node.id, chooseCaption(node, nodes, placementOf, edgeSamples, centerY))
+  }
+  const withPlacement = nodes.map(node => {
+    const placement = placementOf.get(node.id) ?? { labelSide: 'below' as const, labelChars: 0 }
+    const placed = { ...node, ...placement }
+    return {
+      ...placed,
+      nameChars: node.kind === 'coordinator' ? HUB_NAME_CHARS : SUBTITLE_MAX_CHARS,
+      badge: badgeAt(placed, centerX, centerY),
+    }
+  })
+  const byPlaced = new Map(withPlacement.map(node => [node.id, node]))
+  const edges: HiveEdge[] = []
+  let newestSeq: number | null = null
+  for (const post of input.posts) {
+    if (post.notice) continue
+    if (newestSeq === null || post.seq > newestSeq) newestSeq = post.seq
+  }
+  for (const [key, pair] of pairs) {
+    const from = byPlaced.get(pair.from)
+    const to = byPlaced.get(pair.to)
+    /* istanbul ignore next -- the aggregation only records known endpoints */
+    if (from === undefined || to === undefined) continue
+    const geometry = curves.get(key)
+    /* istanbul ignore next -- every pair got a curve above */
+    if (geometry === undefined) continue
+    const direction: HiveDirection = pair.from === coordinator.id
+      ? 'out'
+      : pair.to === coordinator.id ? 'in' : 'peer'
     const label = pair.newestSeq === newestSeq && (direction !== 'peer' || geometry.length >= EDGE_LABEL_MIN_LENGTH)
       ? edgeLabelAt(geometry, centerX, centerY)
       : null
-
     // Waiting describes this aggregate, not the member's own record: an edge
     // that carries posts is involvement, even when the recipient never posted
     // (a group of waiting members is addressed by the coordinator all the time).
@@ -373,17 +439,13 @@ export function hiveLayout(input: HiveInput): HiveGraph {
       failed: pair.reason !== null,
       reason: pair.reason,
       waiting,
-      // Beside the curve, never on it: the label turns ninety degrees off the
-      // edge's direction, on the side away from the hub, and then far enough
-      // from the hub that no caption inside it can reach.
       labelX: label?.x ?? null,
       labelY: label?.y ?? null,
     })
   }
-
   const span = input.posts.length === 0
     ? 0
-    : input.posts[input.posts.length - 1]!.time - input.posts[0]!.time
+    : (input.posts[input.posts.length - 1]?.time ?? 0) - (input.posts[0]?.time ?? 0)
   return {
     width,
     height,
@@ -393,7 +455,7 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     members: live.length,
     grouped: grouped.length,
     group,
-    nodes: withBudget,
+    nodes: withPlacement,
     edges,
     newestSeq,
     span: Math.max(0, span),
@@ -406,19 +468,6 @@ export const SUBTITLE_MAX_CHARS = 18
 export const SUBTITLE_MIN_CHARS = 0
 /** Horizontal room one character takes at the caption's size, in viewbox units. */
 const CHAR_WIDTH = 5.8
-
-/**
- * Caption character budget inside the coordinator's circle.
- *
- * Every edge starts at the hub's rim, so a hub caption cannot hang outside it
- * without sitting in some spoke's corridor; it lives inside the disc instead.
- */
-export const HUB_CAPTION_CHARS = 7
-
-/** How far a caption sits from its circle's edge, in viewbox units. */
-const CAPTION_OFFSET = 10
-/** Line height between a caption's title and its subtitle. */
-const CAPTION_LINE = 13
 /** How far outside the circle a badge's centre sits. */
 const BADGE_GAP = 10
 
@@ -428,7 +477,7 @@ const BADGE_GAP = 10
  * A ring node's badge goes outward, sixty degrees off its outward radial, so it
  * is neither on the corridor toward the centre nor in the caption's band. The
  * coordinator has no outward side and every edge starts at its rim, so its badge
- * sits inside its own circle, where no stroke can reach it.
+ * sits inside its own circle, off the caption's bands.
  * @param node - the node, already given its caption side.
  * @param centerX - the ring centre.
  * @param centerY - the ring centre.
@@ -439,7 +488,11 @@ function badgeAt(
   centerX: number,
   centerY: number,
 ): { x: number, y: number } {
-  if (node.kind === 'coordinator') return { x: round(node.radius * 0.6), y: round(-node.radius * 0.6) }
+  if (node.kind === 'coordinator') {
+    // Above the avatar band and to its right, so it touches no caption line, and
+    // inside the ring stroke so the badge stays on the disc.
+    return { x: round(node.radius * 0.55), y: round(-node.radius * 0.55) }
+  }
   const outward = Math.atan2(node.y - centerY, node.x - centerX)
   // The caption occupies the outward side, so the badge turns off it.
   const angle = outward + (node.labelSide === 'above' ? -1 : 1) * (Math.PI / 3)
@@ -456,25 +509,89 @@ function badgeAt(
  * @returns the band's top and bottom offsets.
  */
 function captionBand(node: UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' }): { top: number, bottom: number } {
-  const near = node.radius + CAPTION_OFFSET
-  const far = near + CAPTION_LINE
-  if (node.labelSide === 'inside') return { top: -2, bottom: 19 }
-  return node.labelSide === 'above'
-    ? { top: -far - 8, bottom: -near + 2 }
-    : { top: near - 8, bottom: far + 2 }
+  if (node.labelSide === 'inside') return { top: HUB_NAME_Y - 8, bottom: HUB_SUBTITLE_Y + 2 }
+  const band = captionBaselines(node.labelSide, node.radius)
+  return { top: Math.min(band.name, band.subtitle) - 8, bottom: Math.max(band.name, band.subtitle) + 2 }
+}
+
+/** Sample points along a quadratic, which is what a reader sees. */
+function sampleCurve(curve: Curve, steps = 24): HivePoint[] {
+  const points: HivePoint[] = []
+  for (let step = 0; step <= steps; step += 1) {
+    const t = step / steps
+    const u = 1 - t
+    points.push({
+      x: u * u * curve.start.x + 2 * u * t * curve.control.x + t * t * curve.end.x,
+      y: u * u * curve.start.y + 2 * u * t * curve.control.y + t * t * curve.end.y,
+    })
+  }
+  return points
+}
+
+/**
+ * Choose a node's caption side and budget.
+ *
+ * The outward side is preferred — above for an upper node, below for a lower one
+ * — and the other side is taken when the preferred one would put a caption on an
+ * edge or on another node's circle. A node whose captions both collide keeps the
+ * preferred side with whatever room it has.
+ * @param node - the node to place.
+ * @param nodes - every node.
+ * @param chosen - sides already chosen, used when measuring against neighbours.
+ * @param edgeSamples - the points every edge passes through.
+ * @param centerX - the ring centre.
+ * @param centerY - the ring centre.
+ * @returns the side and the character budget.
+ */
+function chooseCaption(
+  node: UnmeasuredNode,
+  nodes: readonly UnmeasuredNode[],
+  chosen: ReadonlyMap<string, { labelSide: 'above' | 'below' | 'inside', labelChars: number }>,
+  edgeSamples: readonly HivePoint[],
+  centerY: number,
+): { labelSide: 'above' | 'below' | 'inside', labelChars: number } {
+  const outward = node.y < centerY ? 'above' as const : 'below' as const
+  const order = outward === 'above' ? ['above', 'below'] as const : ['below', 'above'] as const
+  const measured = nodes.map(other => ({
+    ...other,
+    labelSide: chosen.get(other.id)?.labelSide
+      ?? (other.kind === 'coordinator' ? 'inside' as const : other.y < centerY ? 'above' as const : 'below' as const),
+  }))
+  let fallback: { labelSide: 'above' | 'below', labelChars: number } | null = null
+  for (const side of order) {
+    const chars = labelCharsFor({ ...node, labelSide: side }, measured)
+    const candidate: HiveNode = {
+      ...node,
+      labelSide: side,
+      labelChars: chars,
+      nameChars: SUBTITLE_MAX_CHARS,
+      badge: { x: 0, y: 0 },
+    }
+    const clear = chars > 0 && captionBoxes(candidate).every(box => !edgeSamples.some(point => pointHits(box, point)))
+    if (clear) return { labelSide: side, labelChars: chars }
+    if (fallback === null || chars > fallback.labelChars) fallback = { labelSide: side, labelChars: chars }
+  }
+  return fallback ?? { labelSide: outward, labelChars: 0 }
+}
+
+/** Whether a sampling point is inside one box, with a stroke's worth of margin. */
+function pointHits(box: { x1: number, y1: number, x2: number, y2: number }, point: HivePoint, margin = 4): boolean {
+  return point.x >= box.x1 - margin && point.x <= box.x2 + margin
+    && point.y >= box.y1 - margin && point.y <= box.y2 + margin
 }
 
 /**
  * How many characters a node's caption may use before it would touch another
- * node's circle.
+ * node's circle or another caption.
  *
- * The caption band runs from the title's top to the subtitle's descender. A
- * node only constrains it when that circle reaches the band, and then only in
- * the horizontal direction, so a caption under a top node is not limited by the
- * coordinator below it.
+ * The caption band runs from the title's top to the subtitle's descender. A node
+ * only constrains it when that circle reaches the band, and then only in the
+ * horizontal direction, so a caption under a top node is not limited by the
+ * coordinator below it; two captions on the same line share the space between
+ * them.
  * @param node - the node whose caption is measured.
  * @param others - every node, including this one.
- * @returns the character budget, between the two bounds.
+ * @returns the character budget, or 0 when there is no room for a caption.
  */
 function labelCharsFor(
   node: UnmeasuredNode & { readonly labelSide: 'above' | 'below' | 'inside' },
@@ -503,20 +620,23 @@ function labelCharsFor(
   return Math.min(SUBTITLE_MAX_CHARS, budget)
 }
 
+/** How far the newest-edge label sits off its curve, in viewbox units. */
+const EDGE_LABEL_GAP = 20
+/** Below this curve length a peer edge has no room for the label beside it. */
+const EDGE_LABEL_MIN_LENGTH = 70
+
 /**
  * Where the newest-edge sequence label goes.
  *
  * The label sits beside the curve, never on it, and never inside the hub's
- * caption: the offset direction is chosen away from the centre, then pushed out
- * until it clears the hub's disc.
+ * caption: the side farther from the hub is chosen first, then pushed outward
+ * while that moves it further from the centre.
  * @param curve - the edge's geometry.
  * @param centerX - the ring centre.
  * @param centerY - the ring centre.
  * @returns the label position.
  */
 function edgeLabelAt(curve: Curve, centerX: number, centerY: number): { x: number, y: number } {
-  // The side farther from the hub: a peer edge can wrap around the hub, and a
-  // label on the wrapped side would land inside its circle.
   const at = (sign: number): number => Math.hypot(
     curve.labelX + curve.normalX * EDGE_LABEL_GAP * sign - centerX,
     curve.labelY + curve.normalY * EDGE_LABEL_GAP * sign - centerY,
@@ -536,59 +656,88 @@ function edgeLabelAt(curve: Curve, centerX: number, centerY: number): { x: numbe
   return { x: round(x), y: round(y) }
 }
 
+/** How clear of the hub's rim a peer edge keeps, in viewbox units. */
+const HUB_EDGE_CLEARANCE = HIVE_COORDINATOR_RADIUS + 14
+
+/**
+ * How far a curve bends, and toward which side.
+ *
+ * A peer edge bends away from the hub, wide enough that its apex clears the rim
+ * plus a gap, because the hub's caption lives inside its circle; a chord that
+ * already passes well clear keeps the proportional bend.
+ * @param startX - the trimmed start point.
+ * @param startY - the trimmed start point.
+ * @param endX - the trimmed end point.
+ * @param endY - the trimmed end point.
+ * @param length - distance between the trimmed ends.
+ * @param side - which side a radial edge bends toward.
+ * @param hub - the coordinator's centre, for a peer edge.
+ * @returns the signed bend distance.
+ */
+function bendBetween(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  length: number,
+  side: number,
+  hub?: { readonly x: number, readonly y: number },
+): number {
+  if (hub === undefined) return Math.min(46, length * 0.16) * side
+  const ux = (endX - startX) / length
+  const uy = (endY - startY) / length
+  const midX = (startX + endX) / 2
+  const midY = (startY + endY) / 2
+  // Pending toward the farther side keeps the apex off the hub.
+  const away = (midX - hub.x) * -uy + (midY - hub.y) * ux >= 0 ? 1 : -1
+  const distance = Math.hypot(midX - hub.x, midY - hub.y)
+  const needed = Math.max(2 * (HUB_EDGE_CLEARANCE - distance), 0)
+  return Math.min(160, Math.max(length * 0.36, needed)) * away
+}
+
 /**
  * Count the roles in one group, most common first.
- * @param members - the grouped members.
- * @returns one entry per role present.
+ * @param members - the members inside the group.
+ * @returns the role counts, ties broken by role name.
  */
-function roleCounts(
-  members: readonly SnapshotMember[],
-): ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }> {
-  const counts = new Map<SnapshotMember['role'], number>()
+function roleCounts(members: readonly SnapshotMember[]): HiveGroupRole[] {
+  const counts = new Map<SnapshotRole, number>()
   for (const member of members) counts.set(member.role, (counts.get(member.role) ?? 0) + 1)
   return [...counts.entries()]
     .map(([role, count]) => ({ role, count }))
     .sort((left, right) => right.count - left.count || left.role.localeCompare(right.role))
 }
 
-/** One aggregated ordered pair. */
-interface PairAggregate {
+/** One ordered pair's rolled-up posts. */
+interface Pair {
   readonly from: string
   readonly to: string
   readonly count: number
-  /** Newest post sequence on this pair. */
   readonly newestSeq: number | null
-  /** Reason of the newest failed delivery to `to`, when there was one. */
   readonly reason: string | null
 }
 
 /**
- * Aggregate posts into ordered pairs.
- *
- * A recipient inside the waiting group is drawn on the group node, so every post
- * to a grouped member becomes part of that sender's edge to the group.
- * @param posts - drawable posts in board order.
- * @param nodes - every node, used to keep only known endpoints.
- * @param groupedIds - members drawn on the group node instead of themselves.
- * @returns the pairs in first-occurrence order.
+ * Roll the board window up into one edge per ordered pair, with the members
+ * inside the group reported as the group's endpoint.
+ * @param posts - the board window.
+ * @param nodes - every drawn node.
+ * @param groupedIds - names folded into the group node.
+ * @returns one entry per ordered pair.
  */
 function aggregate(
   posts: readonly SnapshotPost[],
-  nodes: readonly HiveNode[],
+  nodes: ReadonlyArray<Pick<HiveNode, 'id'>>,
   groupedIds: ReadonlySet<string>,
-): ReadonlyMap<string, PairAggregate> {
+): Map<string, Pair> {
   const known = new Set(nodes.map(node => node.id))
-  const endpoint = (name: string): string => (groupedIds.has(name) ? GROUP_ID : name)
-  const pairs = new Map<string, PairAggregate>()
+  const endpoint = (name: string): string => groupedIds.has(name) ? GROUP_ID : name
+  const pairs = new Map<string, Pair>()
   for (const post of posts) {
     const sender = endpoint(post.from)
-    // A notice is not a post, and a sender with no node (a removed member) is
-    // not drawn.
     if (post.notice === true || !known.has(sender)) continue
     for (const recipient of post.to) {
       const target = endpoint(recipient)
-      // A self-addressed post is not an edge, and an unknown endpoint was never
-      // a node.
       if (target === sender || !known.has(target)) continue
       const key = `${sender}->${target}`
       const failure = post.delivery.find(entry => entry.name === recipient && entry.outcome === 'failed')
@@ -597,13 +746,7 @@ function aggregate(
         : failure.code === undefined ? failure.reason ?? 'failed' : `${failure.code}: ${failure.reason ?? 'failed'}`
       const current = pairs.get(key)
       if (current === undefined) {
-        pairs.set(key, {
-          from: sender,
-          to: target,
-          count: 1,
-          newestSeq: post.seq,
-          reason: reason ?? null,
-        })
+        pairs.set(key, { from: sender, to: target, count: 1, newestSeq: post.seq, reason: reason ?? null })
         continue
       }
       pairs.set(key, {
@@ -620,14 +763,18 @@ function aggregate(
   return pairs
 }
 
-/** How far the newest-edge label sits off its curve, in viewbox units. */
-const EDGE_LABEL_GAP = 20
-/** Below this curve length a peer edge has no room for the label beside it. */
-const EDGE_LABEL_MIN_LENGTH = 70
+/** A point in viewbox units. */
+export interface HivePoint {
+  readonly x: number
+  readonly y: number
+}
 
-/** A quadratic curve and its midpoint. */
+/** A quadratic curve and the points the layout needs from it. */
 interface Curve {
   readonly path: string
+  readonly start: HivePoint
+  readonly control: HivePoint
+  readonly end: HivePoint
   readonly labelX: number
   readonly labelY: number
   /** Unit normal of the curve's direction, for the label's offset. */
@@ -635,25 +782,32 @@ interface Curve {
   readonly normalY: number
   /** Which side the curve bulges toward, along that normal. */
   readonly bulge: number
-  /** Length of the chord the curve spans, used by the draw-in animation. */
   readonly length: number
 }
 
 /**
- * Curve between two node rims, bent to one side.
- * @param from - the source node.
- * @param to - the target node.
- * @param side - which way to bend; opposite for the reverse pair, so both read.
- * @returns the path and the label point.
+ * The curve between two nodes, trimmed clear of both circles.
+ * @param from - the sender's node.
+ * @param to - the recipient's node.
+ * @param side - which side the curve bends toward, for a radial edge.
+ * @param hub - the coordinator's centre, which a peer edge has to bend around.
+ * @returns the path, its midpoint and its normal.
  */
-function curveBetween(from: HiveNode, to: HiveNode, side: number, aroundHub: boolean): Curve {
+function curveBetween(
+  from: Pick<HiveNode, 'x' | 'y' | 'radius'>,
+  to: Pick<HiveNode, 'x' | 'y' | 'radius'>,
+  side: number,
+  hub?: { readonly x: number, readonly y: number },
+): Curve {
   const dx = to.x - from.x
   const dy = to.y - from.y
   const length = Math.hypot(dx, dy)
-  /* istanbul ignore next -- two distinct nodes are never at the same point */
   if (length === 0) {
     return {
       path: `M ${String(from.x)} ${String(from.y)}`,
+      start: { x: from.x, y: from.y },
+      control: { x: from.x, y: from.y },
+      end: { x: to.x, y: to.y },
       labelX: from.x,
       labelY: from.y,
       length: 0,
@@ -668,11 +822,14 @@ function curveBetween(from: HiveNode, to: HiveNode, side: number, aroundHub: boo
   const startY = from.y + uy * (from.radius + 4)
   const endX = to.x - ux * (to.radius + 4)
   const endY = to.y - uy * (to.radius + 4)
-  const bend = (aroundHub ? Math.min(96, length * 0.36) : Math.min(46, length * 0.16)) * side
+  const bend = bendBetween(startX, startY, endX, endY, length, side, hub)
   const controlX = (startX + endX) / 2 - uy * bend
   const controlY = (startY + endY) / 2 + ux * bend
   return {
     path: `M ${String(round(startX))} ${String(round(startY))} Q ${String(round(controlX))} ${String(round(controlY))} ${String(round(endX))} ${String(round(endY))}`,
+    start: { x: startX, y: startY },
+    control: { x: controlX, y: controlY },
+    end: { x: endX, y: endY },
     // Quadratic midpoint: the point at t = 0.5.
     labelX: (startX + 2 * controlX + endX) / 4,
     labelY: (startY + 2 * controlY + endY) / 4,

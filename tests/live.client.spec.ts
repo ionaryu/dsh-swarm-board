@@ -5,17 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { memberView, postView, swarmView } from './fixtures.ts'
-import {
-  POLL_FAST_MS,
-  POLL_IDLE_MS,
-  SUBTITLE_CHARS,
-  arrivedSeq,
-  clipLine,
-  nodeSubtitle,
-  pollInterval,
-  tickerAge,
-  tickerLine,
-} from '../src/client/live.ts'
+import { POLL_FAST_MS, POLL_IDLE_MS, SUBTITLE_CHARS, arrivedSeq, clipLine, hubActivityDetail, nodeSubtitle, pollInterval, tickerAge, tickerLine } from '../src/client/live.ts'
 import { dictionaryTranslator, en, ko } from '../src/client/locales.ts'
 
 const EN = dictionaryTranslator(en)
@@ -77,6 +67,18 @@ describe('nodeSubtitle', () => {
       swarm,
       now: NOW,
     }, EN)).toBe('Said: ok')
+  })
+
+  it('keeps the hub caption to a word and the whole phrase in its detail', () => {
+    const hub = { ...swarm.coordinator, activity: 'unknown' as const }
+    const short = nodeSubtitle({ member: undefined, coordinator: hub, swarm, now: NOW }, EN)
+    // The caption inside the hub's circle has room for a word, not a phrase.
+    expect(short).toBe('Unknown')
+    expect(short.length).toBeLessThanOrEqual(9)
+    // The tooltip keeps the whole statement.
+    expect(hubActivityDetail('unknown', EN)).toBe('Activity unknown')
+    expect(hubActivityDetail('unknown', KO)).toBe('활동 알 수 없음')
+    expect(nodeSubtitle({ member: undefined, coordinator: { ...hub, activity: 'inactive' }, swarm, now: NOW }, KO)).toBe('대기')
   })
 
   it('says "just now" under a minute and keeps the minute form above it', () => {
