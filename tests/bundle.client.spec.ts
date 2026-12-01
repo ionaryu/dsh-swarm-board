@@ -689,6 +689,74 @@ describe('the built browser half', () => {
     return stub
   }
 
+  it('shows a live subtitle, the pulsing dot and the ticker', () => {
+    const view = mount(BODY)
+    // The running member's own session says what it is doing.
+    const node = byAttribute(view.tree, 'data-node', 'parser', false, 'onClick')
+    expect(node).toBeDefined()
+    const subtitle = allByClass(node!, 'sb-hiveSubtitle')[0]
+    expect(textOf(subtitle)).toBe('Running swarm_read')
+    // The header dot pulses only while the swarm is open.
+    expect(byClass(view.tree, 'sb-liveDotPulse')).toBeDefined()
+    // The ticker names the running tool.
+    const ticker = byClass(view.tree, 'sb-ticker')
+    expect(ticker?.props['data-kind']).toBe('running')
+    expect(textOf(ticker)).toBe('@parser is running swarm_read')
+
+    const closed = mount({ ...BODY, swarm: { ...BODY.swarm!, status: 'closed' as const } })
+    expect(byClass(closed.tree, 'sb-liveDotPulse')).toBeUndefined()
+  })
+
+  it('collapses the waiting members into a group node and expands it on click', () => {
+    /** A swarm with three waiting members that never posted. */
+    const waiting = (): SnapshotBody => ({
+      ...BODY,
+      swarm: {
+        ...BODY.swarm!,
+        members: ['one', 'two', 'three'].map(name => ({
+          ...BODY.swarm!.members[0]!,
+          name,
+          sessionId: `child-${name}`,
+          state: 'waiting' as const,
+          brief: `Own ${name}`,
+          goalSummary: `Own ${name}`,
+          current: null,
+          posts: { count: 0, lastAt: null, lastSeq: null, lastText: null },
+        })),
+        posts: [],
+        counts: {
+          members: { total: 3, running: 0, waiting: 3, killed: 0, unknown: 0 },
+          posts: 0,
+          dropped: 0,
+          failedDeliveries: 0,
+        },
+      },
+    })
+    const view = mount(waiting())
+    const group = byAttribute(view.tree, 'data-node', '__waiting', false, 'onClick')
+    expect(group).toBeDefined()
+    expect(group?.props['data-group']).toBe('closed')
+    expect(textOf(allByClass(group!, 'sb-hiveName')[0])).toBe('3 waiting')
+    expect(textOf(allByClass(group!, 'sb-hiveSubtitle')[0])).toBe('Worker +2')
+    // Only the group and the coordinator are drawn.
+    expect(allByClass(view.tree, 'sb-hiveNode')).toHaveLength(2)
+
+    view.clickProp('data-node', '__waiting')
+    expect(byAttribute(view.tree, 'data-node', '__waiting')).toBeUndefined()
+    expect(allByClass(view.tree, 'sb-hiveNode')).toHaveLength(4)
+    expect(textOf(byAttribute(view.tree, 'data-node', 'one'))).toContain('@one')
+
+    // The group node is gone while expanded, so the panel offers its own way
+    // back; collapsing draws the group again.
+    view.click('sb-hiveCollapse')
+    const collapsed = byAttribute(view.tree, 'data-node', '__waiting', false, 'onClick')
+    expect(collapsed).toBeDefined()
+    expect(collapsed?.props['data-group']).toBe('closed')
+    expect(allByClass(view.tree, 'sb-hiveNode')).toHaveLength(2)
+    expect(byClass(view.tree, 'sb-hiveCollapse')).toBeUndefined()
+    expect(byClass(view.tree, 'sb-ticker')).toBeDefined()
+  })
+
   it('opens on the hive, switches to the timeline, and remembers the choice', () => {
     const view = mount(BODY)
     // Default: the Graph tab, Hive body.

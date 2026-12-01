@@ -30,15 +30,27 @@ export const HIVE_FIRST_RING = 84
 export const HIVE_RING_STEP = 6
 /** Member count past which the ring stops growing. */
 export const HIVE_MAX_RING = 8
+/** Node id of the collapsed waiting group; never a member name. */
+export const GROUP_ID = '__waiting'
+/** Fewest never-posted members that collapse into one group node. */
+export const GROUP_MIN = 3
 
 /** Which way an edge runs relative to the coordinator. */
 export type HiveDirection = 'out' | 'in' | 'peer'
+
+/** The waiting group a collapsed hive draws in place of its members. */
+export interface HiveGroup {
+  readonly members: readonly SnapshotMember[]
+  readonly size: number
+  /** How many of each role are in the group, most common first. */
+  readonly roles: ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }>
+}
 
 /** One participant in the hive. */
 export interface HiveNode {
   /** Board name, which is also the edge endpoint id. */
   readonly id: string
-  readonly kind: 'coordinator' | 'member'
+  readonly kind: 'coordinator' | 'member' | 'group'
   readonly name: string
   /** `running` animates its ring; `waiting` draws a muted one. */
   readonly state: 'running' | 'waiting'
@@ -53,6 +65,8 @@ export interface HiveNode {
   readonly role: string | null
   /** The member this node stands for, or null for the coordinator. */
   readonly member: SnapshotMember | null
+  /** The members collapsed into this node, when it is a group. */
+  readonly group: HiveGroup | null
 }
 
 /** One aggregated directed pair: every post from `from` to `to`. */
@@ -92,6 +106,10 @@ export interface HiveGraph {
   readonly ring: number
   /** Live members drawn, which is what the ring size followed. */
   readonly members: number
+  /** Members collapsed into the waiting group, or 0 when nothing is grouped. */
+  readonly grouped: number
+  /** The group the hive drew, when a group node is present. */
+  readonly group: HiveGroup | null
   readonly nodes: readonly HiveNode[]
   readonly edges: readonly HiveEdge[]
   readonly newestSeq: number | null
@@ -106,6 +124,8 @@ export interface HiveInput {
   readonly posts: readonly SnapshotPost[]
   readonly width?: number
   readonly height?: number
+  /** Draw every member individually instead of collapsing the waiting ones. */
+  readonly expanded?: boolean
 }
 
 /** Round to a tenth, so a path string is stable and readable. */
@@ -132,7 +152,22 @@ export function hiveLayout(input: HiveInput): HiveGraph {
   const centerY = HIVE_CENTER_Y * (height / HIVE_HEIGHT)
   // Removed members are gone from the team, so they are not drawn.
   const live = input.members.filter(member => member.state !== 'killed')
-  const ring = HIVE_FIRST_RING + Math.min(live.length, HIVE_MAX_RING) * HIVE_RING_STEP
+  // A member that never posted and is not working is waiting; three or more of
+  // them collapse into one node, unless the user expanded the group. A member
+  // that starts running leaves this set on its own, which pops it out.
+  const waiting = live.filter(member => member.posts.count === 0 && member.state !== 'running')
+  const grouped = input.expanded === true || waiting.length < GROUP_MIN ? [] : waiting
+  const groupedIds = new Set(grouped.map(member => member.name))
+  const ringed = live.filter(member => !groupedIds.has(member.name))
+  const group = grouped.length === 0
+    ? null
+    : {
+      members: grouped,
+      size: grouped.length,
+      roles: roleCounts(grouped),
+    }
+  const slots = ringed.length + (group === null ? 0 : 1)
+  const ring = HIVE_FIRST_RING + Math.min(slots, HIVE_MAX_RING) * HIVE_RING_STEP
 
   const coordinator: HiveNode = {
     id: input.coordinator.name,
@@ -146,12 +181,14 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     avatarSize: 32,
     role: null,
     member: null,
+    group: null,
   }
   const nodes: HiveNode[] = [coordinator]
-  live.forEach((member, index) => {
+  const angleOf = (index: number): number => -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(slots, 1)
+  ringed.forEach((member, index) => {
     // Start at the top and go clockwise, so one member is always directly above
     // the coordinator and the layout reads the same on every render.
-    const angle = -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(live.length, 1)
+    const angle = angleOf(index)
     nodes.push({
       id: member.name,
       kind: 'member',
@@ -164,11 +201,29 @@ export function hiveLayout(input: HiveInput): HiveGraph {
       avatarSize: 28,
       role: member.role,
       member,
+      group: null,
     })
   })
+  if (group !== null) {
+    const angle = angleOf(ringed.length)
+    nodes.push({
+      id: GROUP_ID,
+      kind: 'group',
+      name: GROUP_ID,
+      state: 'waiting',
+      posts: 0,
+      x: round(centerX + ring * Math.cos(angle)),
+      y: round(centerY + ring * Math.sin(angle)),
+      radius: HIVE_NODE_RADIUS,
+      avatarSize: 28,
+      role: null,
+      member: null,
+      group,
+    })
+  }
 
   const byId = new Map(nodes.map(node => [node.id, node]))
-  const pairs = aggregate(input.posts, nodes)
+  const pairs = aggregate(input.posts, nodes, groupedIds)
   const edges: HiveEdge[] = []
   let newestSeq: number | null = null
   for (const post of input.posts) {
@@ -214,11 +269,28 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     centerY: round(centerY),
     ring,
     members: live.length,
+    grouped: grouped.length,
+    group,
     nodes,
     edges,
     newestSeq,
     span: Math.max(0, span),
   }
+}
+
+/**
+ * Count the roles in one group, most common first.
+ * @param members - the grouped members.
+ * @returns one entry per role present.
+ */
+function roleCounts(
+  members: readonly SnapshotMember[],
+): ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }> {
+  const counts = new Map<SnapshotMember['role'], number>()
+  for (const member of members) counts.set(member.role, (counts.get(member.role) ?? 0) + 1)
+  return [...counts.entries()]
+    .map(([role, count]) => ({ role, count }))
+    .sort((left, right) => right.count - left.count || left.role.localeCompare(right.role))
 }
 
 /** One aggregated ordered pair. */
@@ -234,25 +306,33 @@ interface PairAggregate {
 
 /**
  * Aggregate posts into ordered pairs.
+ *
+ * A recipient inside the waiting group is drawn on the group node, so every post
+ * to a grouped member becomes part of that sender's edge to the group.
  * @param posts - drawable posts in board order.
- * @param nodes - every node, used to keep only known recipients.
+ * @param nodes - every node, used to keep only known endpoints.
+ * @param groupedIds - members drawn on the group node instead of themselves.
  * @returns the pairs in first-occurrence order.
  */
 function aggregate(
   posts: readonly SnapshotPost[],
   nodes: readonly HiveNode[],
+  groupedIds: ReadonlySet<string>,
 ): ReadonlyMap<string, PairAggregate> {
   const known = new Set(nodes.map(node => node.id))
+  const endpoint = (name: string): string => (groupedIds.has(name) ? GROUP_ID : name)
   const pairs = new Map<string, PairAggregate>()
   for (const post of posts) {
+    const sender = endpoint(post.from)
     // A notice is not a post, and a sender with no node (a removed member) is
     // not drawn.
-    if (post.notice === true || !known.has(post.from)) continue
+    if (post.notice === true || !known.has(sender)) continue
     for (const recipient of post.to) {
-      // A self-addressed post is not an edge, and an unknown recipient was
-      // never a node.
-      if (recipient === post.from || !known.has(recipient)) continue
-      const key = `${post.from}->${recipient}`
+      const target = endpoint(recipient)
+      // A self-addressed post is not an edge, and an unknown endpoint was never
+      // a node.
+      if (target === sender || !known.has(target)) continue
+      const key = `${sender}->${target}`
       const failure = post.delivery.find(entry => entry.name === recipient && entry.outcome === 'failed')
       const reason = failure === undefined
         ? undefined
@@ -260,8 +340,8 @@ function aggregate(
       const current = pairs.get(key)
       if (current === undefined) {
         pairs.set(key, {
-          from: post.from,
-          to: recipient,
+          from: sender,
+          to: target,
           count: 1,
           newestSeq: post.seq,
           reason: reason ?? null,

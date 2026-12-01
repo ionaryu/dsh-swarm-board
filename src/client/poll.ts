@@ -17,8 +17,13 @@ export interface PollTimer {
 
 /** One poll loop's inputs. */
 export interface PollOptions {
-  /** Delay between two completed reads. */
-  readonly interval: number
+  /**
+   * Delay between two completed reads.
+   *
+   * A function is read before every schedule, so a caller can speed the loop up
+   * while work is running without restarting it.
+   */
+  readonly interval: number | (() => number)
   /** One read; the signal is aborted when the loop stops or the next read starts. */
   readonly read: (signal: AbortSignal) => Promise<SnapshotOutcome>
   /** Receives every read that completes while the loop is running. */
@@ -47,6 +52,7 @@ const GLOBAL_TIMER: PollTimer = {
 export function startPolling(options: PollOptions): () => void {
   const timer = options.timers ?? GLOBAL_TIMER
   const visible = options.visible ?? (() => true)
+  const delay = (): number => (typeof options.interval === 'function' ? options.interval() : options.interval)
   let stopped = false
   let handle: unknown
   let controller: AbortController | undefined
@@ -64,7 +70,7 @@ export function startPolling(options: PollOptions): () => void {
     if (stopped) return
     if (!visible()) {
       // A hidden document keeps its cadence but touches neither the network nor the panel.
-      schedule(options.interval)
+      schedule(delay())
       return
     }
     const mine = ++generation
@@ -81,7 +87,7 @@ export function startPolling(options: PollOptions): () => void {
     // and a superseded read leaves the schedule to the read that replaced it.
     if (stopped || mine !== generation) return
     options.apply(outcome)
-    schedule(options.interval)
+    schedule(delay())
   }
 
   void tick()

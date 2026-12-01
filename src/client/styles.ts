@@ -395,6 +395,7 @@ const CSS = `
 .sb-state[data-state='waiting'] { color: var(--dsw-alias-state-warn-primary); }
 .sb-state[data-state='killed'] { color: var(--dsw-alias-label-caption); }
 .sb-graphHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sb-graphLead { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sb-graphSummary { margin: 0; font-size: 12px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
 .sb-graphControls { display: flex; align-items: center; gap: 10px; }
 .sb-range { flex: 1 1 auto; min-width: 0; accent-color: var(--dsw-alias-brand-primary); }
@@ -459,14 +460,19 @@ const CSS = `
 .sb-hiveEdge {
   stroke: var(--dsw-alias-border-l2);
   stroke-linecap: round;
+  /* Every path normalizes its length to 1, so the dash pattern is a fraction of
+     it and the draw-in needs no measured length. */
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
   opacity: 0.7;
   transition: opacity 120ms ease;
+  animation: sb-draw 420ms ease-out both;
 }
 .sb-hiveEdge[data-direction='out'] { stroke: var(--sb-accent); }
 .sb-hiveEdge[data-direction='in'] { stroke: var(--dsw-alias-state-success-primary); }
-.sb-hiveEdge[data-waiting='true'] { stroke-dasharray: 5 4; opacity: 0.5; }
+.sb-hiveEdge[data-waiting='true'] { stroke-dasharray: 0.05 0.04; opacity: 0.5; }
 .sb-hiveEdge[data-failed='true'] { stroke: var(--dsw-alias-state-warn-primary); }
-.sb-hiveEdge[data-newest='true'] { stroke-dasharray: 6 4; animation: sb-flow 900ms linear infinite; }
+.sb-hiveEdge[data-newest='true'] { stroke-dasharray: 0.06 0.04; animation: sb-flow 1.1s linear infinite; }
 .sb-hiveEdge[data-dim='true'] { opacity: 0.12; }
 .sb-hiveEdgeHit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 .sb-hiveEdgeGroup:focus-visible { outline: none; }
@@ -510,6 +516,63 @@ const CSS = `
   font-variant-numeric: tabular-nums;
   font-family: var(--dsw-font-family);
 }
+.sb-hiveSubtitle {
+  fill: var(--dsw-alias-label-tertiary);
+  font-size: 9px;
+  font-family: var(--dsw-font-family);
+  pointer-events: none;
+}
+.sb-hiveGroupCount {
+  fill: var(--dsw-alias-label-primary);
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--dsw-font-family);
+  pointer-events: none;
+}
+.sb-hiveNode[data-kind='group'] .sb-hiveRing {
+  stroke: var(--dsw-alias-border-l2);
+  stroke-dasharray: 4 3;
+}
+.sb-hiveNode[data-kind='group']:hover .sb-hiveRing { stroke: var(--sb-accent); }
+.sb-ticker {
+  margin: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-ticker[data-kind='running'] { color: var(--dsw-alias-label-secondary); }
+.sb-hiveCollapse { align-self: flex-start; }
+.sb-liveDotPulse { animation: sb-dot 1.6s ease-in-out infinite; }
+/* Motion: entrance, edge draw-in, newest flow, one-shot flash. */
+.sb-hiveNodeBody {
+  animation: sb-node-in 240ms ease-out both;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.sb-hiveEdgeGroup[data-flash='true'] { animation: sb-flash 700ms ease-out 1; }
+@keyframes sb-node-in {
+  from { opacity: 0; transform: scale(0.86); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes sb-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes sb-flash {
+  0% { opacity: 0.35; }
+  35% { opacity: 1; }
+  100% { opacity: 0.7; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-hiveNodeBody { animation: none; }
+  .sb-hiveEdge, .sb-hiveEdgeGroup[data-flash='true'] { animation: none; }
+  .sb-hiveNode[data-state='running'] .sb-hiveRing { animation: none; stroke-opacity: 1; }
+  .sb-liveDotPulse { animation: none; }
+}
 .sb-hiveNode:focus-visible { outline: none; }
 .sb-hiveNode:focus-visible .sb-hiveRing { stroke: var(--sb-accent); stroke-width: 3; }
 .sb-hiveSelection {
@@ -529,11 +592,8 @@ const CSS = `
   0%, 100% { stroke-opacity: 0.45; }
   50% { stroke-opacity: 1; }
 }
-@keyframes sb-flow { to { stroke-dashoffset: -20; } }
-@media (prefers-reduced-motion: reduce) {
-  .sb-hiveEdge[data-newest='true'] { animation: none; }
-  .sb-hiveNode[data-state='running'] .sb-hiveRing { animation: none; stroke-opacity: 1; }
-}
+@keyframes sb-flow { to { stroke-dashoffset: -1; } }
+@keyframes sb-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 .sb-button {
   flex: none;
   height: 30px;

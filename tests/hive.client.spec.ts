@@ -6,6 +6,8 @@
 import { describe, expect, it } from 'vitest'
 import { memberView, postView, swarmView } from './fixtures.ts'
 import {
+  GROUP_ID,
+  GROUP_MIN,
   HIVE_CENTER_X,
   HIVE_CENTER_Y,
   HIVE_COORDINATOR_RADIUS,
@@ -25,10 +27,12 @@ function member(name: string, count: number, state: 'running' | 'waiting' = 'wai
   })
 }
 
-/** Lay out a swarm of `names.length` members with the given posts. */
+/** Lay out a swarm of `names.length` members with the given posts, ungrouped. */
 function layoutOf(names: readonly string[], posts: ReturnType<typeof postView>[] = []) {
   const swarm = swarmView({ members: names.map(name => member(name, 0)) })
-  return hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
+  // Expanded draws every member, which is what the ring assertions describe;
+  // grouping has its own tests below.
+  return hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true })
 }
 
 describe('hiveLayout positions', () => {
@@ -176,6 +180,82 @@ describe('hiveLayout edges', () => {
     })
     expect(withNoise.edges).toEqual([])
     expect(withNoise.newestSeq).toBe(4)
+  })
+})
+
+describe('hiveLayout grouping', () => {
+  /** A swarm of waiting members that never posted. */
+  function waitingSwarm(count: number, running = 0) {
+    const names = Array.from({ length: count }, (_, index) => `m${String(index)}`)
+    return swarmView({
+      members: names.map((name, index) => member(name, 0, index < running ? 'running' : 'waiting')),
+    })
+  }
+
+  it('never groups one or two waiting members', () => {
+    for (const count of [1, 2]) {
+      const swarm = waitingSwarm(count)
+      const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+      expect(graph.group).toBeNull()
+      expect(graph.nodes.map(node => node.id)).toEqual(['lead', ...swarm.members.map(member => member.name)])
+    }
+    expect(GROUP_MIN).toBe(3)
+  })
+
+  it('collapses three or more into one dashed group node', () => {
+    const swarm = waitingSwarm(5)
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+    expect(graph.grouped).toBe(5)
+    expect(graph.group?.size).toBe(5)
+    expect(graph.group?.roles).toEqual([{ role: 'worker', count: 5 }])
+    const group = graph.nodes.find(node => node.kind === 'group')
+    expect(group?.id).toBe(GROUP_ID)
+    expect(group?.posts).toBe(0)
+    // Only the coordinator and the group are drawn.
+    expect(graph.nodes.map(node => node.kind)).toEqual(['coordinator', 'group'])
+  })
+
+  it('draws every member when expanded', () => {
+    const swarm = waitingSwarm(5)
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [], expanded: true })
+    expect(graph.group).toBeNull()
+    expect(graph.grouped).toBe(0)
+    expect(graph.nodes.map(node => node.id)).toEqual(['lead', ...swarm.members.map(member => member.name)])
+  })
+
+  it('pops a member out of the group as soon as it starts running', () => {
+    const swarm = waitingSwarm(4, 1)
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+    // The running member is drawn on its own; the three others stay grouped.
+    expect(graph.grouped).toBe(3)
+    expect(graph.nodes.filter(node => node.kind === 'member').map(node => node.id)).toEqual(['m0'])
+    expect(graph.group?.members.map(member => member.name)).toEqual(['m1', 'm2', 'm3'])
+    // And a group of two would no longer be a group at all.
+    const twoLeft = waitingSwarm(3, 1)
+    expect(hiveLayout({ coordinator: twoLeft.coordinator, members: twoLeft.members, posts: [] }).group).toBeNull()
+  })
+
+  it('draws posts to grouped members on the group edge', () => {
+    const swarm = waitingSwarm(3)
+    const posts = [
+      postView({ seq: 1, from: 'lead', to: ['m0'] }),
+      postView({ seq: 2, from: 'lead', to: ['m1', 'm2'] }),
+    ]
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
+    const toGroup = graph.edges.find(edge => edge.to === GROUP_ID)
+    expect(toGroup?.from).toBe('lead')
+    expect(toGroup?.count).toBe(3)
+    expect(toGroup?.direction).toBe('out')
+    // Nobody in the group posted, so the edge reads as waiting.
+    expect(toGroup?.waiting).toBe(true)
+    expect(graph.edges.some(edge => edge.to === 'm0')).toBe(false)
+    // Expanding moves the posts back onto the individual members.
+    const expanded = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts, expanded: true })
+    expect(expanded.edges.map(edge => [edge.from, edge.to, edge.count]).sort()).toEqual([
+      ['lead', 'm0', 1],
+      ['lead', 'm1', 1],
+      ['lead', 'm2', 1],
+    ])
   })
 })
 

@@ -1,0 +1,174 @@
+/**
+ * What the panel says about live activity: the line under a node, the cadence of
+ * the poll, and the ticker under the hive.
+ *
+ * Every line is a function of the payload, so a test can pin the wording and the
+ * component only lays it out.
+ * @module dsh-swarm-board/client/live
+ */
+
+import type { SnapshotMember, SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
+import { currentLine, relativeTime } from './format.ts'
+import type { SwarmKey, SwarmTranslate } from './locales.ts'
+
+/** Poll delay while any member is running. */
+export const POLL_FAST_MS = 1000
+/** Poll delay with nothing running. */
+export const POLL_IDLE_MS = 2000
+/** Longest node subtitle kept, before the ellipsis. */
+export const SUBTITLE_CHARS = 18
+
+/**
+ * Poll delay for one observation.
+ *
+ * The loop itself pauses in a hidden document, so this only decides the cadence
+ * of a visible panel.
+ * @param running - members the last snapshot reported as running.
+ * @returns the delay before the next read.
+ */
+export function pollInterval(running: number): number {
+  return running > 0 ? POLL_FAST_MS : POLL_IDLE_MS
+}
+
+/**
+ * The sequence to flash: a newest post that arrived after the panel already
+ * showed one. The first observation does not flash, because nothing arrived
+ * while the panel was open.
+ * @param newest - the newest post in this snapshot, or null when the board is empty.
+ * @param seen - the newest post the panel has already shown, or null before it has.
+ * @returns the sequence to flash once, or null.
+ */
+export function arrivedSeq(newest: number | null, seen: number | null): number | null {
+  if (newest === null || seen === null || newest === seen) return null
+  return newest
+}
+
+/**
+ * Clip one line to a bound, on a word boundary when there is one.
+ * @param text - the line to clip.
+ * @param max - longest result kept, ellipsis included.
+ * @returns the line, or its head and an ellipsis.
+ */
+export function clipLine(text: string, max: number = SUBTITLE_CHARS): string {
+  const value = text.trim()
+  if (value.length <= max) return value
+  const head = value.slice(0, Math.max(1, max - 1))
+  const cut = head.lastIndexOf(' ')
+  const kept = cut > 0 ? head.slice(0, cut) : head
+  return `${kept.trimEnd()}…`
+}
+
+/** One participant's subtitle: what it is doing, in one clipped line. */
+export interface SubtitleInput {
+  /** The member, or `undefined` for the coordinator. */
+  readonly member: SnapshotMember | undefined
+  /** The swarm's coordinator, used when `member` is absent. */
+  readonly coordinator: SnapshotSwarm['coordinator']
+  /** The swarm's record, for the closed case. */
+  readonly swarm: SnapshotSwarm
+  readonly now: number
+}
+
+/**
+ * The subtitle under one node.
+ *
+ * A member reports its own session: a tool, the head of its last message, or
+ * when its turn ended. The coordinator has no session of its own to read, so its
+ * subtitle is the catalog's activity word. A stopped swarm says so once for
+ * everyone, which is the fact that matters after a stop.
+ * @param input - who to describe and when it is now.
+ * @param t - translate function.
+ * @returns the subtitle, already clipped.
+ */
+export function nodeSubtitle(input: SubtitleInput, t: SwarmTranslate): string {
+  if (input.swarm.status === 'closed') return clipLine(t('statusClosed'))
+  if (input.member === undefined) {
+    return clipLine(t(activityKeyOf(input.coordinator.activity)))
+  }
+  const live = currentLine(input.member.current, input.now, t)
+  if (live !== undefined) return clipLine(live)
+  return clipLine(input.member.state === 'running' ? t('stateRunning') : t('stateWaiting'))
+}
+
+/**
+ * Dictionary key of the coordinator's activity.
+ * @param activity - the catalog's answer.
+ * @returns the key.
+ */
+function activityKeyOf(activity: SnapshotSwarm['coordinator']['activity']): SwarmKey {
+  switch (activity) {
+    case 'running': return 'activityRunning'
+    case 'inactive': return 'activityInactive'
+    case 'unknown': return 'activityUnknown'
+  }
+}
+
+/** The one-line ticker under the hive. */
+export interface Ticker {
+  readonly kind: 'running' | 'posted' | 'idle'
+  readonly text: string
+  /** Event time of the line, or null for the idle line. */
+  readonly at: number | null
+}
+
+/**
+ * The newest event as one line.
+ *
+ * A running member with a live tool wins, because that is the activity the hive
+ * cannot otherwise show; otherwise the newest post, then plain idle.
+ * @param swarm - the swarm as read.
+ * @param now - current time in epoch milliseconds.
+ * @param t - translate function.
+ * @returns the ticker line.
+ */
+export function tickerLine(swarm: SnapshotSwarm, now: number, t: SwarmTranslate): Ticker {
+  const running = swarm.members
+    .filter(member => member.state === 'running' && member.current?.kind === 'tool' && member.current.label !== '')
+    .sort((left, right) => (right.current?.at ?? 0) - (left.current?.at ?? 0))[0]
+  if (running !== undefined && running.current !== null) {
+    return {
+      kind: 'running',
+      text: t('tickerRunning', { name: running.name, tool: running.current.label }),
+      at: running.current.at,
+    }
+  }
+  const newest = newestPost(swarm.posts)
+  if (newest !== undefined) {
+    return {
+      kind: 'posted',
+      text: t('tickerPosted', {
+        name: newest.from,
+        seq: newest.seq,
+        ago: tickerAge(newest.time, now, t),
+      }),
+      at: newest.time,
+    }
+  }
+  return { kind: 'idle', text: t('tickerIdle'), at: null }
+}
+
+/**
+ * The newest post, skipping runtime notices.
+ * @param posts - the board's posts, in board order.
+ * @returns the newest real post, or undefined when there is none.
+ */
+function newestPost(posts: readonly SnapshotPost[]): SnapshotPost | undefined {
+  for (let index = posts.length - 1; index >= 0; index -= 1) {
+    const post = posts[index]!
+    if (post.notice !== true) return post
+  }
+  return undefined
+}
+
+/**
+ * A short age for the ticker, in seconds under a minute.
+ * @param time - event time in epoch milliseconds.
+ * @param now - current time in epoch milliseconds.
+ * @param t - translate function.
+ * @returns `4s`, `2m`, `3h` or `2d`.
+ */
+export function tickerAge(time: number, now: number, t: SwarmTranslate): string {
+  const delta = Math.max(0, now - time)
+  if (delta < 60_000) return t('timeSeconds', { count: Math.max(0, Math.round(delta / 1000)) })
+  return relativeTime(time, now, t)
+}

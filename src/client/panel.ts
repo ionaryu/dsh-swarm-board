@@ -23,6 +23,7 @@ import type { UseSessions } from './context.ts'
 import { chipLabelKey, statusChip, titleOf } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
+import { arrivedSeq, pollInterval } from './live.ts'
 import { startPolling } from './poll.ts'
 import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts'
 import {
@@ -36,7 +37,6 @@ import {
 } from './views.ts'
 
 /** How often one visible panel re-reads the host. */
-export const POLL_INTERVAL_MS = 2_000
 
 /** The four tabs; which one is showing is client state. */
 export type PanelTab = 'overview' | 'board' | 'members' | 'graph'
@@ -86,11 +86,17 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const [reveal, setReveal] = useState(0)
   const [graphMode, setGraphMode] = useState<GraphMode>('hive')
   const [hovered, setHovered] = useState<string | null>(null)
+  const [groupOpen, setGroupOpen] = useState(false)
   // The stop action is a small state machine so the two-step confirm, the
   // in-flight lock and the inline failure never depend on a native dialog.
   const [stop, setStop] = useState<StopState>({ kind: 'idle' })
   /** One line under the header after this panel stopped the swarm itself. */
   const [stoppedLine, setStoppedLine] = useState(false)
+  /** Newest post the panel has already shown, for the one-shot flash. */
+  const [seenSeq, setSeenSeq] = useState<number | null>(null)
+  // The poll reads this holder on every schedule, so a running member speeds the
+  // loop up without restarting it.
+  const cadence = useMemo(() => ({ running: 0 }), [])
 
   useEffect(() => {
     // No conversation to ask about yet: wait for the shell to name one rather
@@ -101,7 +107,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
     }
     setState({ kind: 'loading' })
     return startPolling({
-      interval: POLL_INTERVAL_MS,
+      interval: () => pollInterval(cadence.running),
       read: signal => fetchSnapshot({ sessionId: scoped, signal }),
       apply: outcome => { setState(previous => mergeOutcome(previous, outcome)) },
       visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -131,6 +137,18 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
     })
   }
   const body = state.kind === 'ok' ? state.value : state.kind === 'error' ? state.last : undefined
+  const swarmOf = body?.swarm ?? null
+  cadence.running = swarmOf?.counts.members.running ?? 0
+  // The newest post as of this render, and whether it arrived while the panel
+  // was already showing one: that is the edge worth flashing once.
+  const newestSeq = swarmOf === null || swarmOf.posts.length === 0
+    ? null
+    : swarmOf.posts[swarmOf.posts.length - 1]!.seq
+  const flashSeq = arrivedSeq(newestSeq, seenSeq)
+  useEffect(() => {
+    if (newestSeq === null || newestSeq === seenSeq) return
+    setSeenSeq(newestSeq)
+  }, [newestSeq, seenSeq])
   const nodes: unknown[] = []
   if (state.kind === 'error' && body !== undefined) {
     nodes.push(h('p', { className: 'sb-banner', key: 'banner' }, `${t('errorTitle')}: ${state.message}`))
@@ -177,7 +195,17 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
           toggleFailures: () => { setFailuresOnly(active => !active) },
         },
         members: { query: memberQuery, setQuery: setMemberQuery },
-        graph: { reveal, setReveal, mode: graphMode, setMode: setGraphMode, hovered, setHovered },
+        graph: {
+          reveal,
+          setReveal,
+          mode: graphMode,
+          setMode: setGraphMode,
+          hovered,
+          setHovered,
+          groupOpen,
+          toggleGroup: () => { setGroupOpen(open => !open) },
+          flashSeq,
+        },
       }),
     )
     if (swarm.unreadable.length > 0) {
@@ -214,6 +242,9 @@ interface ViewState {
     readonly setMode: (mode: GraphMode) => void
     readonly hovered: string | null
     readonly setHovered: (id: string | null) => void
+    readonly groupOpen: boolean
+    readonly toggleGroup: () => void
+    readonly flashSeq: number | null
   }
 }
 
