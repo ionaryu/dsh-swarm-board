@@ -218,8 +218,10 @@ export function overviewView(
       ),
       // A rebuilt board holds only the coordinator's posts, so "not reported
       // yet" is the board's state rather than the members' work.
-      swarm.boardFromSession
-        ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress'))
+      swarm.restored
+        ? h('p', { className: 'sb-note', 'data-note': 'restored' }, t('boardRestored'))
+        : swarm.boardFromSession
+          ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress'))
         : null,
       progressOpen && progress.done.length > 0
         ? h('ul', { className: 'sb-taskRows' }, ...progress.done.map(member => h('li', {
@@ -511,7 +513,9 @@ export function graphView(
     ),
     // A rebuilt board holds only the coordinator's posts, which is exactly what
     // the graph is missing, so it says so where the drawing starts.
-    swarm.boardFromSession ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress')) : null,
+    swarm.restored
+      ? h('p', { className: 'sb-note', 'data-note': 'restored' }, t('boardRestored'))
+      : swarm.boardFromSession ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress')) : null,
     state.mode === 'hive'
       ? hiveBody(swarm, chrome, state, enteringEdges)
       : timelineBody(swarm, chrome, state),

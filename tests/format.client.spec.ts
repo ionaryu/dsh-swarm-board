@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { SnapshotPost, SnapshotSwarm } from '../src/snapshot-types.ts'
+import { postView } from './fixtures.ts'
 import {
   activityLabelKey,
   briefOf,
@@ -41,6 +42,7 @@ function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm {
     recoveredTitle: false,
     recoveredTask: false,
     boardFromSession: false,
+  restored: false,
     createdAt: 1,
     coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running', posts: NO_POSTS },
     board: { written: 0, heldFirst: 0, heldLast: 0, dropped: 0, limit: 200 },
@@ -196,6 +198,16 @@ describe('recovered notes', () => {
       'One member goal could not be recovered.',
       'No board posts could be recovered from the session log.',
     ])
+  })
+
+  it('reports a restored board in one line and drops the rebuilt copy', () => {
+    const restored = swarmView({ restored: true, recovered: true, boardFromSession: true, posts: [postView({})] })
+    expect(recoveredNotes(restored, EN)).toEqual([EN('boardRestored')])
+    expect(recoveredNotes(restored, KO)).toEqual([KO('boardRestored')])
+    // A restored board is the full record, so no rebuilt line is claimed.
+    expect(recoveredNotes(restored, EN).join(' ')).not.toContain(EN('recoveredBoard'))
+    // A live board still reports nothing.
+    expect(recoveredNotes(swarmView({}), EN)).toEqual([])
   })
 
   it('keeps the base line only when the panel has nothing to report, and nothing at all for a live swarm', () => {

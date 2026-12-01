@@ -18,6 +18,7 @@ import {
   errorText,
   logWarn,
   memberActivity,
+  persistSwarm,
   providerProblem,
   resolveSwarm,
   type SwarmRuntime,
@@ -79,6 +80,9 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
         coordinatorId: agent.id,
         provider: runtime.config.provider,
       })
+      // A started swarm is durable before its coordinator is instructed: a
+      // restart then finds the swarm the conversation was told about.
+      await persistSwarm(runtime, swarm)
       try {
         agent.steer(swarmMessage(
           coordinatorBrief({
@@ -91,6 +95,7 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
         ))
       } catch (error) {
         runtime.store.close(swarm)
+        await persistSwarm(runtime, swarm)
         logWarn(runtime, 'could not submit the coordinator instructions', error)
         return { kind: 'error', text: `Could not start the swarm: ${errorText(error)}` }
       }

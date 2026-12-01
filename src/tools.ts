@@ -37,6 +37,7 @@ import {
   logWarn,
   memberActivity,
   providerProblem,
+  persistSwarm,
   requireAgent,
   requireCoordinator,
   requireMemberSwarm,
@@ -176,6 +177,7 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
         time: runtime.store.now(),
         notice: true,
       })
+      await persistSwarm(runtime, swarm)
 
       const settle = (stopReason: string): void => {
         const current = swarm.members.get(name)
@@ -188,6 +190,8 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
           time: runtime.store.now(),
           notice: true,
         })
+        // This runs after the tool returned, so the save cannot be awaited here.
+        void persistSwarm(runtime, swarm)
       }
       void activation.result.then(
         result => settle(result.stopReason),
@@ -247,7 +251,9 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
         time: runtime.store.now(),
       })
       const delivery = await deliver(runtime, swarm, post, agent, exec.signal)
-      return describeDelivery(runtime.store.setDelivery(swarm, post, delivery), resolution)
+      const stored = runtime.store.setDelivery(swarm, post, delivery)
+      await persistSwarm(runtime, swarm)
+      return describeDelivery(stored, resolution)
     },
   }
 }
@@ -385,6 +391,7 @@ function removeTool(runtime: SwarmRuntime): ToolDefinition {
         time: runtime.store.now(),
         notice: true,
       })
+      await persistSwarm(runtime, swarm)
       return describeRemoval(outcome)
     },
   }

@@ -16,6 +16,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.ts'
 import { COORDINATOR_NAME } from './mentions.ts'
 import type { MemberActivity, StatusReport } from './prompt.ts'
+import type { SwarmFiles } from './persist.ts'
 import type { SwarmStore } from './store.ts'
 import type { MemberRole, Swarm, SwarmMember, UnreadableBranch } from './types.ts'
 
@@ -26,6 +27,8 @@ type DiagnosticRow = Extract<SubagentDescendantListEntry, { kind: 'diagnostic' }
 export interface SwarmRuntime {
   readonly ctx: Context
   readonly store: SwarmStore
+  /** Board files, when persistence is on. */
+  readonly files?: SwarmFiles
   readonly config: ResolvedConfig
 }
 
@@ -130,7 +133,7 @@ export function requireAgent(exec: ToolRunContext): Agent {
  * @throws when this conversation has no open swarm, or when the caller is a member.
  */
 export async function requireCoordinator(runtime: SwarmRuntime, agent: Agent): Promise<Swarm> {
-  const known = runtime.store.forCoordinator(agent.id)
+  const known = runtime.store.forCoordinator(agent.id) ?? await restoreSwarm(runtime, agent.id)
   if (known !== undefined) {
     if (known.closed) throw stoppedError()
     return known
@@ -166,7 +169,7 @@ export async function requireCoordinator(runtime: SwarmRuntime, agent: Agent): P
  * @returns the swarm, or undefined when this conversation has none.
  */
 export async function resolveSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Swarm | undefined> {
-  const known = runtime.store.forCoordinator(agent.id)
+  const known = runtime.store.forCoordinator(agent.id) ?? await restoreSwarm(runtime, agent.id)
   if (known !== undefined) return known
   const recovered = await recoverSwarm(runtime, agent)
   return recovered !== undefined && recovered.name === COORDINATOR_NAME ? recovered.swarm : undefined
@@ -183,7 +186,7 @@ export async function requireMemberSwarm(
   runtime: SwarmRuntime,
   agent: Agent,
 ): Promise<{ readonly swarm: Swarm; readonly name: string }> {
-  const swarm = runtime.store.for(agent.id) ?? rootSwarm(runtime, agent)
+  const swarm = runtime.store.for(agent.id) ?? await restoreSwarm(runtime, agent.id) ?? rootSwarm(runtime, agent)
   if (swarm !== undefined) {
     if (swarm.coordinatorId === agent.id) {
       if (swarm.closed) throw stoppedError()
@@ -255,7 +258,7 @@ async function recoverSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Recove
  */
 export async function recoverFromRoot(runtime: SwarmRuntime, rootId: string): Promise<Swarm | undefined> {
   // An existing record owns its own truth, and a stopped swarm must not come back.
-  const known = runtime.store.forCoordinator(rootId)
+  const known = runtime.store.forCoordinator(rootId) ?? await restoreSwarm(runtime, rootId)
   if (known !== undefined) return known
   if (isStoppedRoot(rootId)) return undefined
 
@@ -310,6 +313,75 @@ export async function recoverFromRoot(runtime: SwarmRuntime, rootId: string): Pr
   })
   for (const member of members) runtime.store.addMember(swarm, member)
   return swarm
+}
+
+/**
+ * Restore one swarm from its saved board.
+ *
+ * A board on disk is the deployment's own record of work that outlived this
+ * process, so it is read before the catalog is asked: the catalog knows who
+ * exists, not what was said.
+ * @param runtime - services, store, and configuration.
+ * @param sessionId - a coordinator or member session id.
+ * @returns the restored swarm, or undefined when no file names this session.
+ */
+export async function restoreSwarm(runtime: SwarmRuntime, sessionId: string): Promise<Swarm | undefined> {
+  const files = runtime.files
+  if (files === undefined) return undefined
+  const record = await files.loadForSession(sessionId)
+  if (record === undefined) return undefined
+  const swarm = runtime.store.restore({
+    title: record.swarm.title,
+    task: record.swarm.task,
+    coordinatorId: sessionId,
+    provider: record.swarm.provider,
+    createdAt: record.swarm.createdAt,
+    closed: record.swarm.closed,
+    members: record.swarm.members.map(member => ({
+      name: member.name,
+      role: member.role,
+      sessionId: member.sessionId,
+      brief: member.brief,
+      createdAt: member.createdAt,
+      state: member.state,
+    })),
+    posts: record.swarm.posts.map(post => ({
+      seq: post.seq,
+      from: post.from,
+      to: [...post.to],
+      text: post.text,
+      time: post.time,
+      ...(post.notice === true ? { notice: true as const } : {}),
+      delivery: (post.delivery ?? []).map(entry => ({
+        name: entry.name,
+        ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
+        outcome: entry.outcome,
+        ...(entry.code === undefined ? {} : { code: entry.code }),
+        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+      })),
+    })),
+  })
+  return swarm
+}
+
+/**
+ * Write one swarm's board to disk, reporting a failure without failing the call.
+ *
+ * Every mutation goes through here, so a post a tool returns has already been
+ * saved: the caller's transcript and the file agree, and a restart resumes from
+ * the same board.
+ * @param runtime - services, store, and configuration.
+ * @param swarm - the swarm to save.
+ * @returns when the save finished, successful or not.
+ */
+export async function persistSwarm(runtime: SwarmRuntime, swarm: Swarm): Promise<void> {
+  const files = runtime.files
+  if (files === undefined) return
+  try {
+    await files.save(swarm)
+  } catch (error) {
+    logWarn(runtime, 'could not save the swarm board to disk', error)
+  }
 }
 
 /**

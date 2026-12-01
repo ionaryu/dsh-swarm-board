@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { resolveConfig } from '../src/config.ts'
+import { join } from 'node:path'
+import { defaultStateDir, resolveConfig } from '../src/config.ts'
 
 describe('resolveConfig', () => {
   it('applies the documented defaults', () => {
@@ -11,7 +12,32 @@ describe('resolveConfig', () => {
       maxTaskChars: 8000,
       maxPostChars: 4000,
       maxReadChars: 48000,
+      persist: true,
+      stateDir: defaultStateDir(),
+      persistDays: 30,
     })
+  })
+
+  it('resolves the state directory from the environment', () => {
+    const previous = process.env.DSH_HOME
+    try {
+      process.env.DSH_HOME = 'C:/dsh-home'
+      expect(defaultStateDir()).toBe(join('C:/dsh-home', 'storages', 'swarm-board'))
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+
+  it('validates the persistence fields', () => {
+    expect(resolveConfig({ persist: false }).persist).toBe(false)
+    expect(resolveConfig({ persistDays: 0 }).persistDays).toBe(0)
+    expect(resolveConfig({ stateDir: '/var/lib/swarm-board' }).stateDir).toBe('/var/lib/swarm-board')
+    expect(() => resolveConfig({ persist: 'yes' })).toThrow(/persist/)
+    expect(() => resolveConfig({ persistDays: -1 })).toThrow(/persistDays/)
+    expect(() => resolveConfig({ persistDays: 5000 })).toThrow(/persistDays/)
+    expect(() => resolveConfig({ stateDir: '' })).toThrow(/stateDir/)
+    expect(() => resolveConfig({ stateDir: 'relative/boards' })).toThrow(/absolute/)
   })
 
   it('accepts configured values and trims strings', () => {

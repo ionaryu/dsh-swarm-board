@@ -164,6 +164,8 @@ export interface SnapshotSwarm {
   readonly recoveredTask: boolean
   /** The board was rebuilt from the coordinator session's log, not the store. */
   readonly boardFromSession: boolean
+  /** The board came from this deployment's file on disk, not from the log. */
+  readonly restored: boolean
   readonly createdAt: number
   readonly coordinator: {
     readonly sessionId: string

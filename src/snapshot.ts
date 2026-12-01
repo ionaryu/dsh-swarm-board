@@ -357,6 +357,7 @@ export function buildSwarmView(
     recoveredTitle: swarm.title === RECOVERED_TITLE,
     recoveredTask: swarm.task === RECOVERED_TASK,
     boardFromSession: rebuilt,
+    restored: swarm.restored,
     createdAt: swarm.createdAt,
     coordinator: {
       sessionId: swarm.coordinatorId,

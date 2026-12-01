@@ -84,6 +84,8 @@ export interface Swarm {
   droppedPosts: number
   /** True when membership was rebuilt from the subagent catalog after a reload. */
   readonly recovered: boolean
+  /** True when this board was restored from its file rather than rebuilt from the log. */
+  readonly restored: boolean
   /** Unreadable catalog branches the recovery read reported. */
   readonly unreadable?: readonly UnreadableBranch[]
 }

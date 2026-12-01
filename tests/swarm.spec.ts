@@ -8,6 +8,7 @@ import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createSwarmCommand } from '../src/command.ts'
 import { resolveConfig } from '../src/config.ts'
+import { SwarmFiles } from '../src/persist.ts'
 import type { SwarmRuntime } from '../src/runtime.ts'
 import { SwarmStore } from '../src/store.ts'
 import { createSwarmTools } from '../src/tools.ts'
@@ -42,6 +43,8 @@ interface FakeOptions {
   /** Sessions whose tree root is not resident, as after a host restart. */
   readonly unrecoverable?: readonly string[]
   readonly boardLimit?: number
+  /** Directory board files go to; omitted leaves persistence off for the fake host. */
+  readonly stateDir?: string
   readonly config?: Record<string, unknown>
 }
 
@@ -182,10 +185,20 @@ function build(services: Services, options: FakeOptions) {
     subagents: services.subagents,
     logger: { warn: () => {} },
   }
+  const resolved = resolveConfig(options.config ?? {})
+  const files = options.stateDir === undefined || !resolved.persist
+    ? undefined
+    : new SwarmFiles({
+      dir: options.stateDir,
+      days: resolved.persistDays,
+      now: () => 1_000,
+      warn: () => {},
+    })
   const runtime: SwarmRuntime = {
     ctx: ctx as unknown as Context,
     store: new SwarmStore({ boardLimit: options.boardLimit ?? 50, now: () => 1_000 }),
-    config: resolveConfig(options.config ?? {}),
+    config: resolved,
+    ...(files === undefined ? {} : { files }),
   }
   const steered: unknown[] = []
   const lead: FakeAgent = { id: services.rootId, steer: (message) => { steered.push(message) } }
@@ -863,5 +876,85 @@ describe('swarm_kill_member', () => {
     await expect(
       h.tool('swarm_kill_member').execute({ name: 'parser' }, { agent: h.childFor('parser') as never, signal: new AbortController().signal }),
     ).rejects.toThrow(/not its coordinator/)
+  })
+})
+
+describe('board persistence', () => {
+  /**
+   * One temp directory per test.
+   * @returns the absolute path.
+   */
+  async function tempDir(): Promise<string> {
+    const { mkdtemp } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    return mkdtemp(join(tmpdir(), 'swarm-restore-'))
+  }
+
+  it('restores the saved board for the tools after a restart', async () => {
+    const stateDir = await tempDir()
+    const first = harness({ stateDir })
+    await first.run('Audit the parser and the formatter')
+    const parser = await first.addMember(first.lead, { name: 'parser', role: 'worker', brief: 'Own the parser' })
+    expect(parser).toContain('Started @parser')
+    // A member post is on disk before the tool returns.
+    const posted = await first.post(first.agentOf('parser'), { text: 'parser is ready' })
+    expect(posted).toContain('#')
+
+    // A host restart: the in-memory store is gone, the files and the catalog stay.
+    // The same conversation, reloaded: the store is new, the files and the
+    // catalog are the ones it wrote before.
+    const restarted = first.reload()
+    const status = await restarted.status(restarted.lead)
+    // The file held the real title, not the catalog's recovery placeholder.
+    expect(status).toContain('Audit the parser and the formatter')
+    expect(status).not.toContain('(recovered swarm)')
+    // The tools read the restored board rather than the log-rebuilt one.
+    const read = await restarted.read(restarted.lead, {})
+    expect(read).toContain('parser is ready')
+    // The sequence continues after the newest saved post, whatever it was.
+    const { readdir, readFile } = await import('node:fs/promises')
+    const [file] = await readdir(stateDir)
+    const saved = JSON.parse(await readFile(`${stateDir}/${file ?? ''}`, 'utf8')) as {
+      swarm: { posts: { seq: number }[] }
+    }
+    const highest = Math.max(...saved.swarm.posts.map(post => post.seq))
+    const again = await restarted.post(restarted.lead, { text: 'carry on', to: ['parser'] })
+    expect(again).toContain(`#${String(highest + 1)}`)
+  })
+
+  it('restores a stopped swarm as stopped', async () => {
+    const stateDir = await tempDir()
+    const first = harness({ stateDir })
+    await first.run('Audit the parser')
+    await first.addMember(first.lead, { name: 'parser', role: 'worker', brief: 'Own the parser' })
+    await first.run('stop')
+    const restarted = first.reload()
+    // A closed board restores closed: the tools refuse it exactly as they refuse
+    // a stopped swarm in memory, rather than offering it as active.
+    await expect(restarted.status(restarted.lead)).rejects.toThrow(/stopped/)
+  })
+
+  it('writes nothing when persistence is off', async () => {
+    const stateDir = await tempDir()
+    const first = harness({ stateDir, config: { persist: false } })
+    await first.run('Audit the parser')
+    await first.addMember(first.lead, { name: 'parser', role: 'worker', brief: 'Own the parser' })
+    const { readdir } = await import('node:fs/promises')
+    expect(await readdir(stateDir)).toEqual([])
+  })
+
+  it('keeps the tool working when the board cannot be saved', async () => {
+    const stateDir = await tempDir()
+    const { writeFile } = await import('node:fs/promises')
+    const { join } = await import('node:path')
+    // A file where the directory should be: every save fails, every tool works.
+    const blocked = join(stateDir, 'blocked')
+    await writeFile(blocked, 'not a directory', 'utf8')
+    const first = harness({ stateDir: blocked })
+    await first.run('Audit the parser')
+    const added = await first.addMember(first.lead, { name: 'parser', role: 'worker', brief: 'Own the parser' })
+    expect(added).toContain('Started @parser')
+    expect(await first.status(first.lead)).toContain('parser')
   })
 })

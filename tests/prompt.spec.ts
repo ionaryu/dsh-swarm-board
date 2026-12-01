@@ -36,6 +36,7 @@ function swarm(): Swarm {
     nextSeq: 2,
     droppedPosts: 0,
     recovered: false,
+  restored: false,
   }
 }
 

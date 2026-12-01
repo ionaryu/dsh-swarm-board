@@ -49,6 +49,8 @@ export interface NewSwarm {
   readonly provider: string
   /** Membership came from the subagent catalog, not from this process's memory. */
   readonly recovered?: boolean
+  /** The board came from its file on disk rather than from this session's log. */
+  readonly restored?: boolean
   /** Unreadable catalog branches the recovery read reported. */
   readonly unreadable?: readonly UnreadableBranch[]
 }
@@ -89,9 +91,51 @@ export class SwarmStore {
       nextSeq: 1,
       droppedPosts: 0,
       recovered: input.recovered ?? false,
+      restored: input.restored ?? false,
       ...(input.unreadable === undefined ? {} : { unreadable: input.unreadable }),
     }
     this.byCoordinator.set(input.coordinatorId, swarm)
+    return swarm
+  }
+
+  /**
+   * Rebuild a swarm from its saved record.
+   *
+   * The sequence counter continues after the newest saved post, so a restored
+   * board keeps numbering without reusing a number a member already saw.
+   * @param input - the saved fields and the posts the file held.
+   * @returns the restored swarm, indexed for its coordinator and members.
+   */
+  restore(input: {
+    readonly title: string
+    readonly task: string
+    readonly coordinatorId: string
+    readonly provider: string
+    readonly createdAt: number
+    readonly closed: boolean
+    readonly members: readonly SwarmMember[]
+    readonly posts: readonly BoardPost[]
+  }): Swarm {
+    const swarm: Swarm = {
+      title: input.title,
+      task: input.task,
+      coordinatorId: input.coordinatorId,
+      provider: input.provider,
+      createdAt: input.createdAt,
+      members: new Map(),
+      posts: [...input.posts],
+      closed: input.closed,
+      nextSeq: (input.posts.at(-1)?.seq ?? 0) + 1,
+      droppedPosts: 0,
+      recovered: false,
+      restored: true,
+    }
+    this.byCoordinator.set(input.coordinatorId, swarm)
+    for (const member of input.members) {
+      swarm.members.set(member.name, member)
+      // A killed member owns no live session, so it must not answer for one.
+      if (member.state !== 'killed') this.byMember.set(member.sessionId, swarm)
+    }
     return swarm
   }
 

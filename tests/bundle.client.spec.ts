@@ -184,6 +184,7 @@ const BODY: SnapshotBody = {
     recoveredTitle: true,
     recoveredTask: true,
     boardFromSession: true,
+  restored: false,
     createdAt: 1_699_999_000_000,
     coordinator: {
       sessionId: 'coordinator',

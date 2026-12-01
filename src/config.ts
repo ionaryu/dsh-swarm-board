@@ -7,6 +7,9 @@
  * @module dsh-swarm-board/config
  */
 
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+
 /** Fully resolved configuration after defaults and validation. */
 export interface ResolvedConfig {
   /** Subagent provider name that runs each member (`spawn`, `fork`, or an external one). */
@@ -31,6 +34,12 @@ export interface ResolvedConfig {
   readonly childReasoningEffort?: string
   /** Output-token ceiling for members, when the provider supports it. */
   readonly childMaxTokens?: number
+  /** Keep the board on disk so it survives a reload and a host restart. */
+  readonly persist: boolean
+  /** Absolute directory the board files live in. */
+  readonly stateDir: string
+  /** Days a saved board is kept; 0 keeps every board. */
+  readonly persistDays: number
 }
 
 /** The accepted configuration keys, reported when an unknown one is supplied. */
@@ -46,7 +55,17 @@ const KEYS = [
   'childModel',
   'childReasoningEffort',
   'childMaxTokens',
+  'persist',
+  'stateDir',
+  'persistDays',
 ] as const
+
+/** Where board files go when a deployment names no directory. */
+export function defaultStateDir(): string {
+  const home = process.env.DSH_HOME?.trim()
+  const base = home === undefined || home === '' ? join(homedir(), '.dsh') : home
+  return join(base, 'storages', 'swarm-board')
+}
 
 /**
  * Validate a composition's raw `config` object and apply the documented defaults.
@@ -83,7 +102,35 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     ...(childModel === undefined ? {} : { childModel }),
     ...(childReasoningEffort === undefined ? {} : { childReasoningEffort }),
     ...(childMaxTokens === undefined ? {} : { childMaxTokens }),
+    persist: optionalBoolean(input.persist, 'persist') ?? true,
+    stateDir: absolutePath(input.stateDir, 'stateDir') ?? defaultStateDir(),
+    persistDays: integer(input.persistDays, 'persistDays', 30, 0, 3650),
   }
+}
+
+/**
+ * Read one optional boolean.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @returns the boolean, or undefined when the key is omitted.
+ */
+function optionalBoolean(value: unknown, key: string): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') throw invalid(`${key} must be true or false`)
+  return value
+}
+
+/**
+ * Read one optional absolute directory path.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @returns the path, or undefined when the key is omitted.
+ */
+function absolutePath(value: unknown, key: string): string | undefined {
+  const path = optionalText(value, key)
+  if (path === undefined) return undefined
+  if (!isAbsolute(path)) throw invalid(`${key} must be an absolute path`)
+  return path
 }
 
 /**

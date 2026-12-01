@@ -9,7 +9,14 @@
  * @module dsh-swarm-board/stop
  */
 
-import { liveMembers, markStoppedRoot, stopMember, type StopAuthority, type SwarmRuntime } from './runtime.ts'
+import {
+  liveMembers,
+  markStoppedRoot,
+  persistSwarm,
+  stopMember,
+  type StopAuthority,
+  type SwarmRuntime,
+} from './runtime.ts'
 import type { StopReport } from './snapshot-types.ts'
 import type { Swarm } from './types.ts'
 
@@ -46,5 +53,7 @@ export async function stopSwarm(
     notice: true,
   })
   runtime.store.close(swarm)
+  // The closed record is what a restart reads: the swarm stays stopped.
+  await persistSwarm(runtime, swarm)
   return { removed, idle, failures }
 }

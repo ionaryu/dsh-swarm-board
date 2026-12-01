@@ -65,6 +65,7 @@ export function swarmView(overrides: Partial<SnapshotSwarm> = {}): SnapshotSwarm
     recoveredTitle: false,
     recoveredTask: false,
     boardFromSession: false,
+    restored: false,
     createdAt: 1,
     coordinator: { sessionId: 'coordinator', name: 'lead', activity: 'running', posts: NO_POSTS },
     board: { written: 0, heldFirst: 0, heldLast: 0, dropped: 0, limit: 200 },

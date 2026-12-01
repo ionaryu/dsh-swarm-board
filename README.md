@@ -65,6 +65,9 @@ Every field is optional and validated when the row loads.
 | `childModel` | — | Model every member starts on, when the provider supports route selection. |
 | `childReasoningEffort` | — | Reasoning effort for members. |
 | `childMaxTokens` | — | Output-token ceiling for members. |
+| `persist` | `true` | Keep each swarm's board in a file, so it survives a plugin reload and a host restart. `false` disables reading, writing and pruning. |
+| `stateDir` | `<dsh home>/storages/swarm-board` | Absolute directory the board files live in. The DSH home is `DSH_HOME` when set, else `~/.dsh`. |
+| `persistDays` | `30` | Days a saved board is kept before the mount's sweep deletes it (0–3650); `0` keeps every board. |
 
 ```yaml
 - id: swarm-board
@@ -72,6 +75,22 @@ Every field is optional and validated when the row loads.
     provider: fork
     maxMembers: 6
     childModel: deepseek-v4.1-flash
+```
+
+### Persistence
+
+Each swarm's board is written to `<stateDir>/<coordinatorSessionId>.json`, one file per conversation, so it outlives a plugin reload and a host restart. The plugin writes those files itself instead of using the platform's storage domain, which would need a runtime import of a harness package.
+
+The record holds the title, task, provider, creation time, the closed flag, every member (name, role, session, brief, join time, state) and the retained posts (sequence, sender, recipients, text, time, notice, delivery). The sequence counter is not saved: a restore continues at the saved board's newest sequence plus one, so no member sees a number twice. Writes happen after every mutation — start, add member, post, remove, stop — and the tool call that caused one waits for it, so a returned post is already on disk; each write is atomic (`.tmp` then rename) and serialized per file. A failed write is a warning, never a failed tool call.
+
+A restore reads the file before it asks the subagent catalog: the catalog knows who exists, not what was said. A file-restored swarm keeps its members, its board, its numbering and its closed state, and the tools read it like any live swarm, so `swarm_read` and `swarm_status` answer from the saved board instead of from a log-rebuilt view. Only when no file exists does the catalog recovery path run. A corrupt file is renamed `.corrupt` and ignored; a file written by a newer format is ignored and left untouched, never guessed at. Mounting the plugin prunes files older than `persistDays`, once, with a warning if the sweep fails.
+
+```yaml
+- id: swarm-board
+  config:
+    persist: true
+    stateDir: /var/lib/dsh/swarm-boards
+    persistDays: 14
 ```
 
 ### Tools
@@ -204,7 +223,7 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **The board lives in one process; the session logs restore what the panel shows, not what the tools enforce.** Numbering, post text, briefs, activity, and activation handles are in memory. When the process loses them, the swarm is rebuilt from the coordinator session's durable subagent catalog, which needs a live tree root and at least one direct child labelled `worker`, `verifier`, or `monitor`: a swarm that never added a member leaves nothing to rebuild, and a session whose tree root is not resident gets the documented refusal instead of a fabricated swarm. Recovery also needs each child's catalog label to survive: a host recomposition that drops a `worker`, `verifier`, or `monitor` label leaves that member out of the rebuilt roster — or, when the label was lost from the caller's own row, refuses recovery — and the catalog reports no diagnostic for it. The panel then reads the session logs for the parts the store lost — each member's current work, its goal, and the board — so the *view* survives a reload even though the coordinator's tools still see a swarm with no in-memory board: `swarm_read` and `swarm_status` are answered from the record, a rebuilt board exists only in the panel, and the panel says so in one line rather than letting the two disagree silently. The memory that keeps recovery from reviving a stopped swarm or a removed member is per process too, so a plugin reload honours it and a host restart does not; starting a new swarm in the conversation clears its own stop.
+- **The board is one file per conversation, and the catalog is still the membership fallback.** The file holds membership, the board and the closed flag, so a restart resumes exactly where the swarm stopped; a conversation whose file is gone falls back to the subagent catalog, which needs a live tree root and at least one direct child labelled `worker`, `verifier`, or `monitor`. That fallback rebuilds membership only: its title and task are placeholders, every brief is the recovery placeholder, and its board is empty until members post again. The per-process memory that keeps a stop from reviving a swarm is still memory, so a host restart relies on the saved closed flag instead. A file the process cannot write is a warning, and that swarm simply does not persist.
 - **Member names stay reserved in the conversation.** A member's child session outlives its swarm, and the catalog never forgets a name, so adding a second member with a name an earlier swarm here used is refused with an explicit message; pick another name.
 - **No automatic monitor.** The `monitor` role exists and is briefed, but nothing wakes it on a quiet board; the coordinator must mention it.
 - **Members share the workspace.** No per-member working copies are created, so overlapping edits collide exactly as they would with parallel subagents.
@@ -216,4 +235,4 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 - **The panel stops but does not start or post.** The **Stop** action is the only mutation, and it stops through the host's own user authority rather than an agent in the target's ancestry: the request was admitted by the host's credential policy and carries no Agent, so it does not go through the tool's ancestry check. `/swarm <task>` and the tools remain the way to start a swarm or talk on its board. A post's text is bounded to 800 characters for the wire (the panel asks for that bound) and a cut post is marked, so reading the rest means opening the conversation.
 - **The panel needs a web server and a signed-in browser peer.** A headless composition keeps the tools and the command and simply has no row. A profile that composes no authentication provider refuses the route's `required` policy, and the panel says so instead of the plugin weakening the route.
 - **`boardLimit` is fixed for the life of the host process**, because the store outlives a plugin reload by design; changing it takes a host restart.
-- **Deferred work, not present in this version:** board persistence to JSONL, so the board outlives the process; refusal of overlapping write scopes at add time, so no-touch rules stop being brief text; per-worker worktrees; a wait that parks a member at zero idle tokens until a mention arrives; a verifier command gate that refuses a completion naming no command and exit status; and lazy tool surfacing that registers the five tools only once a swarm starts.
+- **Deferred work, not present in this version:** refusal of overlapping write scopes at add time, so no-touch rules stop being brief text; per-worker worktrees; a wait that parks a member at zero idle tokens until a mention arrives; a verifier command gate that refuses a completion naming no command and exit status; and lazy tool surfacing that registers the five tools only once a swarm starts.

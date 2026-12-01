@@ -52,6 +52,9 @@ export function briefOf(member: SnapshotSwarm['members'][number], t: SwarmTransl
  * @returns the note lines, empty when the swarm was not recovered.
  */
 export function recoveredNotes(swarm: SnapshotSwarm, t: SwarmTranslate): string[] {
+  // A board read from this deployment's file lost nothing: it is the record the
+  // coordinator and every member were writing to, so one line says so.
+  if (swarm.restored) return [t('boardRestored')]
   if (!swarm.recovered) return []
   const recoveredGoals = swarm.members.filter(member => member.briefFromSession).length
   const missingGoals = swarm.members.filter(member => member.briefRecovered).length

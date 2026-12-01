@@ -20,7 +20,8 @@ import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { createSwarmCommand } from './command.ts'
 import { resolveConfig } from './config.ts'
-import type { SwarmRuntime } from './runtime.ts'
+import { SwarmFiles } from './persist.ts'
+import { logWarn, type SwarmRuntime } from './runtime.ts'
 import { SwarmStore } from './store.ts'
 import { createSwarmTools } from './tools.ts'
 import { registerSwarmRoute } from './web.ts'
@@ -53,7 +54,19 @@ export function apply(ctx: Context, config?: unknown): void {
   // takes a host restart, which the README states.
   sharedStore ??= new SwarmStore({ boardLimit: resolved.boardLimit, now: () => Date.now() })
   const store = sharedStore
-  const runtime: SwarmRuntime = { ctx, store, config: resolved }
+  // Board files are per deployment, not per process: one collection for the
+  // resolved directory, rebuilt on every apply so a changed stateDir is honoured.
+  const files = resolved.persist
+    ? new SwarmFiles({
+      dir: resolved.stateDir,
+      days: resolved.persistDays,
+      now: () => Date.now(),
+      warn: (message, error) => { logWarn({ ctx, store, config: resolved }, message, error) },
+    })
+    : undefined
+  const runtime: SwarmRuntime = { ctx, store, config: resolved, ...(files === undefined ? {} : { files }) }
+  // Retention runs once per load; a read-only directory reports one warning.
+  if (files !== undefined) void files.prune()
 
   for (const tool of createSwarmTools(runtime)) ctx.tools.register(tool)
 
@@ -66,7 +79,7 @@ export function apply(ctx: Context, config?: unknown): void {
   // The panel's data path is optional in the same way: a composition without a
   // web server keeps every tool and the command, and simply has no panel.
   ctx.inject(['webServer'], (webCtx) => {
-    const routeRuntime: SwarmRuntime = { ctx: webCtx, store, config: resolved }
+    const routeRuntime: SwarmRuntime = { ctx: webCtx, store, config: resolved, ...(files === undefined ? {} : { files }) }
     webCtx.effect(() => registerSwarmRoute(routeRuntime), 'swarm-board: snapshot route')
   })
 }

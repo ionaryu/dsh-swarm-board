@@ -1,0 +1,363 @@
+/**
+ * File persistence for one deployment's swarm boards.
+ *
+ * The plugin cannot use the platform's storage domain without a runtime import
+ * of a harness package, so it writes plain JSON files of its own: one file per
+ * coordinator session, replaced atomically so a crash leaves either the old
+ * board or the new one, never half of either. Writes are serialized per file,
+ * and every failure is reported as a warning: a board that cannot be saved must
+ * never fail the tool call that produced it.
+ * @module dsh-swarm-board/persist
+ */
+
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { BoardPost, Swarm, SwarmMember } from './types.ts'
+
+/** Format version this build writes and reads; any other is ignored. */
+export const PERSIST_VERSION = 1
+
+/** Milliseconds in one day, for the retention window. */
+const DAY_MS = 86_400_000
+
+/** One member as the file records it. */
+export interface PersistedMember {
+  readonly name: string
+  readonly role: SwarmMember['role']
+  readonly sessionId: string
+  readonly brief: string
+  readonly createdAt: number
+  readonly state: SwarmMember['state']
+}
+
+/** One post as the file records it. */
+export interface PersistedPost {
+  readonly seq: number
+  readonly from: string
+  readonly to: readonly string[]
+  readonly text: string
+  readonly time: number
+  readonly notice?: true
+  readonly delivery?: readonly {
+    readonly name: string
+    readonly sessionId?: string
+    readonly outcome: 'delivered' | 'failed'
+    readonly code?: string
+    readonly reason?: string
+  }[]
+}
+
+/** The saved record of one swarm. */
+export interface PersistedSwarm {
+  readonly v: typeof PERSIST_VERSION
+  /** When the file was last written, in epoch milliseconds. */
+  readonly savedAt: number
+  readonly swarm: {
+    readonly title: string
+    readonly task: string
+    readonly provider: string
+    readonly createdAt: number
+    readonly closed: boolean
+    readonly members: readonly PersistedMember[]
+    readonly posts: readonly PersistedPost[]
+  }
+}
+
+/** What one files collection needs to know. */
+export interface SwarmFilesOptions {
+  /** Directory holding one file per coordinator session. */
+  readonly dir: string
+  /** Days a file is kept; 0 keeps every file. */
+  readonly days: number
+  /** Clock, for retention and for the saved timestamp. */
+  readonly now: () => number
+  /** Reports a failure that must not fail the caller. */
+  readonly warn: (message: string, error?: unknown) => void
+}
+
+/** One swarm file collection on disk. */
+export class SwarmFiles {
+  private readonly options: SwarmFilesOptions
+  /** One write chain per file, so two saves never interleave. */
+  private readonly chains = new Map<string, Promise<void>>()
+
+  /**
+   * @param options - directory, retention, clock, and the warning sink.
+   */
+  constructor(options: SwarmFilesOptions) {
+    this.options = options
+  }
+
+  /** The directory this collection writes to. */
+  get dir(): string {
+    return this.options.dir
+  }
+
+  /**
+   * The file one coordinator's board lives in.
+   * @param coordinatorId - the coordinator's session id.
+   * @returns the absolute path, with path separators and odd characters removed.
+   */
+  pathFor(coordinatorId: string): string {
+    const safe = coordinatorId.replace(/[^A-Za-z0-9._-]/g, '_')
+    return join(this.options.dir, `${safe}.json`)
+  }
+
+  /**
+   * Read one coordinator's saved board.
+   * @param coordinatorId - the coordinator's session id.
+   * @returns the record, or undefined when there is none, when it is unreadable,
+   * or when it was written by a format this build does not know.
+   */
+  async load(coordinatorId: string): Promise<PersistedSwarm | undefined> {
+    return this.readFile(this.pathFor(coordinatorId))
+  }
+
+  /**
+   * Read the saved board that names one session, coordinator or member.
+   * @param sessionId - the session to look up.
+   * @returns the record, or undefined when no file mentions that session.
+   */
+  async loadForSession(sessionId: string): Promise<PersistedSwarm | undefined> {
+    const own = await this.load(sessionId)
+    if (own !== undefined) return own
+    let names: string[]
+    try {
+      names = await readdir(this.options.dir)
+    } catch (error) {
+      // A missing directory is the same as an empty one.
+      if (codeOf(error) !== 'ENOENT') this.options.warn('could not list the swarm state directory', error)
+      return undefined
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const record = await this.readFile(join(this.options.dir, name))
+      if (record === undefined) continue
+      if (record.swarm.members.some(member => member.sessionId === sessionId)) return record
+    }
+    return undefined
+  }
+
+  /**
+   * Write one swarm's board, replacing the previous file atomically.
+   *
+   * The save is queued behind any earlier save of the same file so two calls
+   * cannot interleave their temporary files; the promise resolves once this
+   * board is on disk, which is what makes a returned post durable.
+   * @param swarm - the swarm to save.
+   * @returns when the file has been replaced, or when a failure was reported.
+   */
+  async save(swarm: Swarm): Promise<void> {
+    const path = this.pathFor(swarm.coordinatorId)
+    const record = recordOf(swarm, this.options.now())
+    const previous = this.chains.get(path) ?? Promise.resolve()
+    const next = previous.then(async () => {
+      await this.write(path, record)
+    })
+    this.chains.set(path, next.catch(() => undefined))
+    await next
+  }
+
+  /**
+   * Delete files older than the retention window.
+   *
+   * Called once when the plugin mounts: a deployment that keeps its state
+   * directory for years still prunes, and a read-only directory only produces
+   * one warning.
+   * @returns when the sweep finished, whatever it managed to delete.
+   */
+  async prune(): Promise<void> {
+    if (this.options.days <= 0) return
+    const cutoff = this.options.now() - this.options.days * DAY_MS
+    let names: string[]
+    try {
+      names = await readdir(this.options.dir)
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') this.options.warn('could not list the swarm state directory to prune it', error)
+      return
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const path = join(this.options.dir, name)
+      try {
+        const info = await stat(path)
+        if (info.mtimeMs < cutoff) await unlink(path)
+      } catch (error) {
+        if (codeOf(error) === 'ENOENT') continue
+        this.options.warn(`could not prune ${name} from the swarm state directory`, error)
+      }
+    }
+  }
+
+  /**
+   * Read and validate one record.
+   * @param path - the file to read.
+   * @returns the record, or undefined when it is missing, corrupt, or of an
+   * unknown version. A corrupt file is renamed so the next read starts clean.
+   */
+  private async readFile(path: string): Promise<PersistedSwarm | undefined> {
+    let text: string
+    try {
+      text = await readFile(path, 'utf8')
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') this.options.warn(`could not read ${path}`, error)
+      return undefined
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      this.options.warn(`${path} is not valid JSON, so the board it held was ignored`, error)
+      await this.renameCorrupt(path)
+      return undefined
+    }
+    if (typeof parsed !== 'object' || parsed === null || !('v' in parsed)) {
+      this.options.warn(`${path} has no format version, so the board it held was ignored`)
+      await this.renameCorrupt(path)
+      return undefined
+    }
+    const version = (parsed as { v: unknown }).v
+    if (version !== PERSIST_VERSION) {
+      // A newer build's file is left untouched: guessing its meaning would
+      // restore a board this build cannot read.
+      this.options.warn(`${path} uses format ${String(version)}, which this build does not read; it was ignored`)
+      return undefined
+    }
+    const record = parsed as PersistedSwarm
+    if (!isRecord(record)) {
+      this.options.warn(`${path} is not a swarm board, so it was ignored`)
+      await this.renameCorrupt(path)
+      return undefined
+    }
+    return record
+  }
+
+  /**
+   * Write one record through a temporary file and a rename.
+   * @param path - the destination.
+   * @param record - the board to write.
+   * @returns when the rename finished.
+   */
+  private async write(path: string, record: PersistedSwarm): Promise<void> {
+    const temporary = `${path}.tmp`
+    try {
+      await mkdir(this.options.dir, { recursive: true })
+      await writeFile(temporary, `${JSON.stringify(record)}\n`, 'utf8')
+      await rename(temporary, path)
+    } catch (error) {
+      this.options.warn(`could not save the swarm board to ${path}`, error)
+      try {
+        await unlink(temporary)
+      } catch {
+        // Nothing to clean up: the write never created a temporary file.
+      }
+    }
+  }
+
+  /**
+   * Move an unreadable file aside so it is read once, not on every load.
+   * @param path - the file to rename.
+   * @returns when the rename finished.
+   */
+  private async renameCorrupt(path: string): Promise<void> {
+    try {
+      await rename(path, `${path}.corrupt`)
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return
+      this.options.warn(`could not move the unreadable swarm file ${path} aside`, error)
+    }
+  }
+}
+
+/**
+ * Build the record one swarm saves as.
+ * @param swarm - the swarm to record.
+ * @param savedAt - the write's timestamp.
+ * @returns the record, with delivery outcomes the empty case omits.
+ */
+export function recordOf(swarm: Swarm, savedAt: number): PersistedSwarm {
+  return {
+    v: PERSIST_VERSION,
+    savedAt,
+    swarm: {
+      title: swarm.title,
+      task: swarm.task,
+      provider: swarm.provider,
+      createdAt: swarm.createdAt,
+      closed: swarm.closed,
+      members: [...swarm.members.values()].map(member => ({
+        name: member.name,
+        role: member.role,
+        sessionId: member.sessionId,
+        brief: member.brief,
+        createdAt: member.createdAt,
+        state: member.state,
+      })),
+      posts: swarm.posts.map(post => postOf(post)),
+    },
+  }
+}
+
+/**
+ * One post as the file records it.
+ * @param post - the stored post.
+ * @returns the post, without the fields an ordinary post leaves empty.
+ */
+function postOf(post: BoardPost): PersistedPost {
+  const record: PersistedPost = {
+    seq: post.seq,
+    from: post.from,
+    to: [...post.to],
+    text: post.text,
+    time: post.time,
+    ...(post.notice === true ? { notice: true as const } : {}),
+  }
+  return post.delivery.length === 0
+    ? record
+    : {
+      ...record,
+      delivery: post.delivery.map(entry => ({
+        name: entry.name,
+        ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
+        outcome: entry.outcome,
+        ...(entry.code === undefined ? {} : { code: entry.code }),
+        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+      })),
+    }
+}
+
+/**
+ * Whether a parsed file has the fields a board needs.
+ * @param record - the parsed value.
+ * @returns whether it can be restored.
+ */
+function isRecord(record: PersistedSwarm): boolean {
+  const swarm = record.swarm
+  if (swarm === null || typeof swarm !== 'object') return false
+  if (typeof swarm.title !== 'string' || typeof swarm.task !== 'string') return false
+  if (typeof swarm.provider !== 'string' || typeof swarm.createdAt !== 'number') return false
+  if (typeof swarm.closed !== 'boolean') return false
+  if (!Array.isArray(swarm.members) || !Array.isArray(swarm.posts)) return false
+  for (const member of swarm.members) {
+    if (typeof member?.name !== 'string' || typeof member.sessionId !== 'string') return false
+    if (member.role !== 'worker' && member.role !== 'verifier' && member.role !== 'monitor') return false
+    if (member.state !== 'running' && member.state !== 'waiting' && member.state !== 'killed') return false
+    if (typeof member.brief !== 'string' || typeof member.createdAt !== 'number') return false
+  }
+  for (const post of swarm.posts) {
+    if (typeof post?.seq !== 'number' || typeof post.from !== 'string' || typeof post.text !== 'string') return false
+    if (typeof post.time !== 'number' || !Array.isArray(post.to)) return false
+  }
+  return true
+}
+
+/**
+ * The `code` one node error reports, when it carries one.
+ * @param error - the thrown value.
+ * @returns the error code, or undefined.
+ */
+function codeOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : undefined
+}
