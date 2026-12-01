@@ -1,6 +1,6 @@
 {
   "name": "dsh-swarm-board",
-  "version": "0.10.0",
+  "version": "0.12.0",
   "description": "Adds a /swarm command and a live swarm panel: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
   "license": "MIT",
   "publishConfig": {
@@ -35,7 +35,8 @@
     "locale",
     "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "licenses"
   ],
   "engines": {
     "node": ">=22.19.0"
@@ -100,7 +101,9 @@
     "@deepseek-ai/dsh-subagent": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
     "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
     "esbuild": "^0.25.0",
+    "react": "^19.3.1",
     "typescript": "^5.9.0",
     "vitest": "^4.0.0"
   }

@@ -9,6 +9,7 @@
 
 import type { SnapshotMember, SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
 import { currentLine, relativeTime } from './format.ts'
+import { buildSwarmModel } from './graph/tasks-model.ts'
 import type { SwarmKey, SwarmTranslate } from './locales.ts'
 
 /** Poll delay while any member is running. */
@@ -111,6 +112,115 @@ export function newEdgePairs(
     if (seen === undefined || seq > seen) entering.add(key)
   }
   return entering
+}
+
+/** One card's status row: a verb, an optional detail, and the tone of its dot. */
+export interface CardStatus {
+  readonly verb: string
+  readonly detail: string
+  readonly tone: 'running' | 'idle' | 'waiting' | 'stopped'
+  /** Verb and detail as one line, for the tooltip and the card's aria label. */
+  readonly text: string
+}
+
+/** What a card's status row can describe. */
+export interface CardStatusInput {
+  /** The member this card is for; omitted on the hub card. */
+  readonly member?: SnapshotMember
+  readonly coordinator: SnapshotSwarm['coordinator']
+  readonly swarm: SnapshotSwarm
+  readonly now: number
+}
+
+/**
+ * The status row of one card.
+ *
+ * The row is a verb plus a detail: what the participant is doing, then the fact
+ * behind it. A member reports its own session — a tool, the head of its last
+ * message, or how long ago it went idle; the hub has no session to read, so it
+ * reports the catalog's activity word and the head of its own newest post.
+ * @param input - who to describe and when it is now.
+ * @param t - translate function.
+ * @returns the verb, the detail, the dot's tone, and the whole line.
+ */
+export function cardStatus(input: CardStatusInput, t: SwarmTranslate): CardStatus {
+  if (input.swarm.status === 'closed') return row(t('statusClosed'), '', 'stopped')
+  if (input.member === undefined) {
+    const said = headOf(input.coordinator.posts.lastText)
+    const verb = t(hubActivityKey(input.coordinator.activity))
+    return row(verb, said, input.coordinator.activity === 'running' ? 'running' : 'idle')
+  }
+  const member = input.member
+  const said = headOf(member.posts.lastText)
+  const current = member.current
+  if (current !== null) {
+    if (current.kind === 'tool') {
+      return row(t('cardRunning'), current.label === '' ? headOf(current.snippet) : current.label, 'running')
+    }
+    if (current.kind === 'message') return row(t('cardSaid'), headOf(current.snippet), 'running')
+    const idle = input.now - current.at < 60_000
+      ? t('currentIdleJustNow')
+      : t('currentIdle', { time: relativeTime(current.at, input.now, t) })
+    return row(idle, said, 'idle')
+  }
+  if (member.state === 'running') return row(t('cardRunning'), said, 'running')
+  return row(t('stateWaiting'), said, 'waiting')
+}
+
+/**
+ * Assemble one status row.
+ * @param verb - the translated verb.
+ * @param detail - the detail line, empty when there is none.
+ * @param tone - the dot's tone.
+ * @returns the row, with its detail clipped and its whole line built once.
+ */
+function row(verb: string, detail: string, tone: CardStatus['tone']): CardStatus {
+  const shown = clipLine(detail, CARD_DETAIL_CHARS)
+  return { verb, detail: shown, tone, text: shown === '' ? verb : `${verb} · ${shown}` }
+}
+
+/** Longest detail a card's status row keeps, before the ellipsis. */
+export const CARD_DETAIL_CHARS = 28
+
+/** The first line of one post head, or the empty string. */
+function headOf(text: string | null): string {
+  return text === null ? '' : (text.split(String.fromCharCode(10))[0] ?? '')
+}
+
+/**
+ * The cards a hive draws for one payload.
+ *
+ * Membership reads the same rule the layout uses: a member that never posted and
+ * is not running collapses into the group, and a member at least three deep
+ * starts that group.
+ * @param swarm - the swarm view.
+ * @param expanded - whether the user opened the group.
+ * @returns every card id the canvas will draw, in layout order.
+ */
+export function drawnCardIds(swarm: SnapshotSwarm, expanded: boolean): string[] {
+  return buildSwarmModel({
+    swarm,
+    expanded,
+    title: swarm.title,
+    task: swarm.task,
+    hubStatus: { verb: '', detail: '' },
+    statusOf: () => ({ verb: '', detail: '' }),
+    roleLabel: role => role,
+  }).map(node => node.id)
+}
+
+/**
+ * Cards whose participant is new since the payload that was on screen.
+ * @param previous - the ids drawn last, or null on first paint.
+ * @param current - the ids to draw now.
+ * @returns the ids that should play the entrance.
+ */
+export function newParticipants(
+  previous: readonly string[] | null,
+  current: readonly string[],
+): ReadonlySet<string> {
+  const before = new Set(previous ?? [])
+  return new Set(current.filter(id => !before.has(id)))
 }
 
 /**

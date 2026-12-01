@@ -8,7 +8,7 @@
  * @module dsh-swarm-board/client/views
  */
 
-import { createElement as h, type ReactElement } from 'react'
+import { createElement as h, type ReactElement, type ReactNode } from 'react'
 import type { SnapshotMember, SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
 import { avatar } from './avatar.ts'
 import {
@@ -39,17 +39,12 @@ import {
   titleOf,
 } from './format.ts'
 import { graphLayout, spanLabel } from './graph.ts'
-import {
-  GROUP_MIN,
-  HUB_AVATAR_Y,
-  HIVE_HEIGHT,
-  HIVE_WIDTH,
-  captionBaselines,
-  hiveLayout,
-  type HiveEdge,
-  type HiveNode,
-} from './hive.ts'
-import { clipLine, hubActivityDetail, nodeSubtitle, tickerLine } from './live.ts'
+import { buildSwarmModel, tasksEdges, type TasksNode } from './graph/tasks-model.ts'
+import { layoutTasksGraph } from './graph/tasks-graph-layout.ts'
+import { styles as graphStyles } from './graph/styles.ts'
+import { TasksGraph } from './graph/TasksGraph.tsx'
+import { cardStatus, tickerLine } from './live.ts'
+import { FOLD_IDLE_MIN } from './graph/tasks-model.ts'
 import type { SwarmTranslate } from './locales.ts'
 
 /** Everything one view needs beyond the payload. */
@@ -302,7 +297,7 @@ export function overviewView(
     ))),
   ))
 
-  return h('div', { className: 'sb-view sb-overview' }, ...nodes)
+  return h('div', { className: 'sb-view sb-overview' }, ...nodes as ReactNode[])
 }
 
 /** The Board tab. */
@@ -360,9 +355,9 @@ export function boardView(swarm: SnapshotSwarm, chrome: Chrome, state: BoardStat
       }
       rows.push(postRow(post, chrome))
     })
-    nodes.push(h('ol', { className: 'sb-feed', key: 'feed' }, ...rows))
+    nodes.push(h('ol', { className: 'sb-feed', key: 'feed' }, ...rows as ReactNode[]))
   }
-  return h('div', { className: 'sb-view sb-boardView' }, ...nodes)
+  return h('div', { className: 'sb-view sb-boardView' }, ...nodes as ReactNode[])
 }
 
 /** One board post: who, to whom, when, the body, and any failed delivery. */
@@ -481,6 +476,7 @@ export function graphView(
   chrome: Chrome,
   state: GraphState,
   enteringEdges: ReadonlySet<string> = new Set(),
+  enteringCards: ReadonlySet<string> = new Set(),
 ): ReactElement {
   const { t } = chrome
   const span = boardSpan(swarm.posts)
@@ -517,7 +513,7 @@ export function graphView(
       ? h('p', { className: 'sb-note', 'data-note': 'restored' }, t('boardRestored'))
       : swarm.boardFromSession ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress')) : null,
     state.mode === 'hive'
-      ? hiveBody(swarm, chrome, state, enteringEdges)
+      ? hiveBody(swarm, chrome, state, enteringEdges, enteringCards)
       : timelineBody(swarm, chrome, state),
   )
 }
@@ -528,65 +524,77 @@ function boardSpan(posts: readonly SnapshotPost[]): number {
   return Math.max(0, posts[posts.length - 1]!.time - posts[0]!.time)
 }
 
-/** The hive body: the node-link drawing, its ticker, legend and selection card. */
+/** The hive body: the vendored graph canvas, its ticker, legend and selection card. */
 function hiveBody(
   swarm: SnapshotSwarm,
   chrome: Chrome,
   state: GraphState,
   enteringEdges: ReadonlySet<string>,
+  enteringCards: ReadonlySet<string>,
 ): ReactElement {
   const { t } = chrome
-  const graph = hiveLayout({
-    coordinator: swarm.coordinator,
-    members: swarm.members,
-    posts: swarm.posts,
-    expanded: state.groupOpen,
-  })
-  const selected = chrome.selected === null
-    ? undefined
-    : graph.nodes.find(node => node.kind === 'member' && node.id === chrome.selected)?.member ?? undefined
-  const dimmed = (edge: HiveEdge): boolean => {
-    if (state.hovered === null) return false
-    if (state.hovered === edge.id) return false
-    return state.hovered !== edge.from && state.hovered !== edge.to
+  void enteringEdges
+  // The vendor's bar wants a verb and a detail; the fold card has no member, so
+  // it says what the group is and nothing more.
+  const statusOf = (node: TasksNode): { verb: string, detail: string } => {
+    if (node.kind === 'fold') return { verb: t('stateWaiting'), detail: '' }
+    const member = node.depth === 0
+      ? undefined
+      : swarm.members.find(candidate => candidate.name === node.id)
+    if (member === undefined) return cardStatus({ coordinator: swarm.coordinator, swarm, now: chrome.now }, t)
+    return cardStatus({ member, coordinator: swarm.coordinator, swarm, now: chrome.now }, t)
   }
+  const model = buildSwarmModel({
+    swarm,
+    expanded: state.groupOpen,
+    title: titleOf(swarm, t),
+    task: taskOf(swarm, t),
+    hubStatus: cardStatus({ coordinator: swarm.coordinator, swarm, now: chrome.now }, t),
+    statusOf: member => cardStatus({ member, coordinator: swarm.coordinator, swarm, now: chrome.now }, t),
+    roleLabel: role => t(memberRoleKey(role)),
+  })
+  const edges = tasksEdges(model, swarm)
+  const layout = layoutTasksGraph(model)
   const legend: Array<{ key: string; text: string; kind: string }> = [
     { key: 'posted', text: t('graphLegendDone'), kind: 'done' },
     { key: 'failed', text: t('graphLegendFailed'), kind: 'failed' },
     { key: 'waiting', text: t('graphLegendWaiting'), kind: 'waiting' },
   ]
   const ticker = tickerLine(swarm, chrome.now, t)
-  // The group node disappears while expanded, so the way back is its own
-  // control; it appears only when collapsing would really collapse something.
   const waitingCount = swarm.members
     .filter(member => member.state !== 'killed' && member.state !== 'running' && member.posts.count === 0)
     .length
-  const canCollapse = state.groupOpen && waitingCount >= GROUP_MIN
+  const canCollapse = state.groupOpen && waitingCount >= FOLD_IDLE_MIN
+  const selectedMember = chrome.selected === null
+    ? undefined
+    : swarm.members.find(member => member.name === chrome.selected)
   return h('div', { className: 'sb-hiveBody' },
-    graph.members === 0
-      ? h('p', { className: 'sb-note' }, t('hiveEmptyMembers'))
-      : null,
-    swarm.posts.length === 0
-      ? h('p', { className: 'sb-note' }, t('hiveEmptyPosts'))
-      : null,
-    h('svg', {
-      className: 'sb-hive',
-      viewBox: `0 0 ${String(HIVE_WIDTH)} ${String(HIVE_HEIGHT)}`,
-      role: 'group',
-      'aria-label': t('hiveLabel'),
-      preserveAspectRatio: 'xMidYMid meet',
-    },
-    ...graph.edges.map(edge => hiveEdge(edge, dimmed(edge), state, enteringEdges.has(edge.id))),
-    ...graph.nodes.map(node => hiveNode(node, swarm, chrome, state, selected?.name)),
-    ),
-    // One line that changes even when the geometry does not.
+    h('style', { key: 'sbx-styles' }, graphStyles.CSS),
+    swarm.members.length === 0 ? h('p', { className: 'sb-note' }, t('hiveEmptyMembers')) : null,
+    swarm.posts.length === 0 ? h('p', { className: 'sb-note' }, t('hiveEmptyPosts')) : null,
+    h(TasksGraph, {
+      nodes: model,
+      edges,
+      layout,
+      badgeOf: node => node.kind === 'fold'
+        ? t('hiveGroupTitle', { count: node.count })
+        : node.depth === 0 ? t('cardMainAgent') : t(memberRoleKey(node.role ?? 'worker')),
+      chipOf: () => undefined,
+      foldLabel: t('cardExpand'),
+      expandLabel: t('cardExpand'),
+      collapseLabel: t('cardCollapse'),
+      expanded: state.groupOpen,
+      entering: enteringCards,
+      selected: chrome.selected,
+      statusOf,
+      onSelect: id => { chrome.select(id) },
+      onToggleFold: state.toggleGroup,
+      hovered: state.hovered,
+      onHover: state.setHovered,
+    }),
     h('p', { className: 'sb-ticker', 'data-kind': ticker.kind }, ticker.text),
     canCollapse
-      ? h('button', {
-        className: 'sb-button sb-hiveCollapse',
-        type: 'button',
-        onClick: state.toggleGroup,
-      }, t('hiveGroupCollapse'))
+      ? h('button', { className: 'sb-button sb-hiveCollapse', type: 'button', onClick: state.toggleGroup }, t('hiveGroupCollapse'))
       : null,
     h('ul', { className: 'sb-legend' }, ...legend.map(entry => h('li', {
       className: 'sb-legendItem',
@@ -596,200 +604,9 @@ function hiveBody(
     h('span', { className: 'sb-legendSwatch', 'data-kind': entry.kind, 'aria-hidden': 'true' }),
     entry.text,
     ))),
-    selected === undefined ? null : selectionCard(selected, chrome),
+    selectedMember === undefined ? null : selectionCard(selectedMember, chrome),
   )
 }
-
-/** One aggregated edge, with its hit area, tooltip and newest-post label. */
-function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState, enters: boolean): ReactElement {
-  return h('g', {
-    key: `edge-${edge.id}`,
-    className: 'sb-hiveEdgeGroup',
-    'data-edge': edge.id,
-    // Only a pair that is new in this payload draws in; a settled edge must not
-    // replay the entrance on every poll.
-    'data-enter': enters ? 'true' : undefined,
-    'data-dim': dim ? 'true' : undefined,
-    'data-flash': state.flashSeq !== null && edge.seq === state.flashSeq ? 'true' : undefined,
-    tabIndex: 0,
-    role: 'img',
-    'aria-label': edgeAria(edge),
-    onMouseEnter: () => { state.setHovered(edge.id) },
-    onMouseLeave: () => { state.setHovered(null) },
-    onFocus: () => { state.setHovered(edge.id) },
-    onBlur: () => { state.setHovered(null) },
-  },
-  h('path', { className: 'sb-hiveEdgeHit', d: edge.path }),
-  h('path', {
-    className: 'sb-hiveEdge',
-    // The paint contract decides tone, width, opacity and dash; the stylesheet
-    // only maps a tone to a theme token.
-    'data-tone': edge.style.tone,
-    'data-dash': edge.style.dash,
-    'data-animated': edge.style.animated ? 'true' : undefined,
-    d: edge.path,
-    'stroke-width': edge.style.width,
-    fill: 'none',
-    // The drawn length feeds the draw-in animation, and the opacity is the
-    // contract's number rather than a stylesheet guess.
-    style: { opacity: edge.style.opacity, '--sb-edge-len': `${String(edge.length)}px` },
-  }, edge.reason === null ? null : h('title', null, edge.reason)),
-  edge.newest && edge.labelX !== null && edge.labelY !== null
-    ? h('text', {
-      className: 'sb-hiveSeq',
-      x: edge.labelX,
-      y: edge.labelY,
-      'text-anchor': 'middle',
-      'dominant-baseline': 'middle',
-    }, `#${String(edge.seq ?? '')}`)
-    : null,
-  )
-}
-
-/** Accessible name of one edge: who posted to whom, and how often. */
-function edgeAria(edge: HiveEdge): string {
-  return `@${edge.from} -> @${edge.to}: ${String(edge.count)}`
-}
-
-/**
- * One node: its state ring, its avatar or group count, its name, its live
- * subtitle and its post count.
- */
-function hiveNode(
-  node: HiveNode,
-  swarm: SnapshotSwarm,
-  chrome: Chrome,
-  state: GraphState,
-  selected: string | undefined,
-): ReactElement {
-  const { t } = chrome
-  const member = node.member
-  const group = node.group
-  const posts = t(node.posts === 1 ? 'postsOne' : 'posts', { count: node.posts })
-  // The layout measured how much room this node's caption has before it would
-  // reach another circle; the ticker and the tooltip carry the whole line.
-  const band = captionBaselines(node.labelSide, node.radius)
-  const subtitle = clipLine(group !== null
-    ? groupSubtitle(group.roles, group.size, t)
-    : nodeSubtitle({ member: member ?? undefined, coordinator: swarm.coordinator, swarm, now: chrome.now }, t), node.labelChars)
-  const title = group === null ? `@${node.name}` : t('hiveGroupTitle', { count: group.size })
-  const label = group !== null
-    ? t('hiveGroupLabel', { count: group.size, roles: groupRoles(group.roles, t) })
-    : member === null
-      ? t('hiveCoordinatorLabel', { name: node.name, posts })
-      : t('hiveNodeLabel', { name: node.name, role: t(memberRoleKey(member.role)), posts })
-  const interactive = member !== null || group !== null
-  const activate = (): void => {
-    if (group !== null) state.toggleGroup()
-    else if (member !== null) chrome.select(node.id)
-  }
-  return h('g', {
-    key: `node-${node.id}`,
-    className: 'sb-hiveNode',
-    'data-node': node.id,
-    'data-kind': node.kind,
-    'data-state': node.state,
-    'data-selected': selected === node.id ? 'true' : undefined,
-    'data-group': group === null ? undefined : state.groupOpen ? 'open' : 'closed',
-    transform: `translate(${String(node.x)} ${String(node.y)})`,
-    tabIndex: interactive ? 0 : -1,
-    role: interactive ? 'button' : 'img',
-    'aria-label': label,
-    'aria-pressed': member === null ? undefined : selected === node.id,
-    'aria-expanded': group === null ? undefined : state.groupOpen,
-    // The caption inside the hub's circle is a word; the tooltip keeps the whole
-    // statement, including the full activity phrase.
-    title: node.kind === 'coordinator' && swarm.status !== 'closed'
-      ? `${title} · ${hubActivityDetail(swarm.coordinator.activity, t)}`
-      : `${title} · ${subtitle}`,
-    onMouseEnter: () => { state.setHovered(node.id) },
-    onMouseLeave: () => { state.setHovered(null) },
-    onFocus: () => { state.setHovered(node.id) },
-    onBlur: () => { state.setHovered(null) },
-    onClick: interactive ? activate : undefined,
-    onKeyDown: interactive
-      ? (event: { key?: string, preventDefault?: () => void }) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        event.preventDefault?.()
-        activate()
-      }
-      : undefined,
-  },
-  // The body carries the entrance animation, so the group's own translate
-  // attribute is never overridden by a CSS transform.
-  h('g', { className: 'sb-hiveNodeBody' },
-    h('circle', { className: 'sb-hiveRing', r: node.radius + 5 }),
-    h('circle', { className: 'sb-hiveDisc', r: node.radius }),
-    group === null
-      ? h('g', {
-        className: 'sb-hiveAvatar',
-        // The hub's avatar owns the top band of its disc; a ring node's avatar
-        // fills the middle of its circle.
-        transform: node.labelSide === 'inside'
-          ? `translate(${String(-node.avatarSize / 2)} ${String(HUB_AVATAR_Y - node.avatarSize / 2)})`
-          : `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2)})`,
-      }, avatar(node.name, { size: node.avatarSize, large: node.kind === 'coordinator' }))
-      // The caption already says "5 waiting", so the circle carries the expand
-      // affordance instead of repeating the count.
-      : h('path', {
-        className: 'sb-hiveGroupGlyph',
-        d: 'M -6 -3 L 0 3 L 6 -3',
-        fill: 'none',
-        'stroke-width': 2,
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-      }),
-    // The layout decided which side the caption hangs on and where the badge
-    // sits, so nothing here can drift back into the edge corridor.
-    h('text', {
-      className: 'sb-hiveName',
-      x: node.captionX,
-      y: band.name,
-      'text-anchor': node.captionAnchor,
-    }, clipLine(title, node.nameChars)),
-    // A ring that leaves no room hides the subtitle instead of writing it over
-    // a neighbour; the tooltip and the ticker still carry the line.
-    node.labelChars === 0
-      ? null
-      : h('text', {
-        className: 'sb-hiveSubtitle',
-        x: node.captionX,
-        y: band.subtitle,
-        'text-anchor': node.captionAnchor,
-      }, subtitle),
-    node.posts === 0
-      ? null
-      : h('g', {
-        className: 'sb-hiveBadge',
-        'data-side': node.labelSide,
-        transform: `translate(${String(node.badge.x)} ${String(node.badge.y)})`,
-      },
-      h('circle', { r: 9 }),
-      h('text', { y: 3.5, 'text-anchor': 'middle' }, String(node.posts)),
-      ),
-  ),
-  )
-}
-
-/** The role breakdown of a group as one line: the most common role, then the rest. */
-function groupRoles(
-  roles: ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }>,
-  t: SwarmTranslate,
-): string {
-  return roles.map(entry => `${t(memberRoleKey(entry.role))} ×${String(entry.count)}`).join(', ')
-}
-
-/** The group's subtitle: the most common role, then how many others. */
-function groupSubtitle(
-  roles: ReadonlyArray<{ readonly role: SnapshotMember['role'], readonly count: number }>,
-  size: number,
-  t: SwarmTranslate,
-): string {
-  const first = roles[0]
-  if (first === undefined) return ''
-  return t('hiveGroupRoles', { role: t(memberRoleKey(first.role)), count: size - 1 })
-}
-
 /** The card under the hive for the member the user picked. */
 function selectionCard(member: SnapshotMember, chrome: Chrome): ReactElement {
   const { t } = chrome

@@ -6,6 +6,9 @@
 import { describe, expect, it } from 'vitest'
 import { memberView, postView, swarmView } from './fixtures.ts'
 import {
+  cardStatus,
+  drawnCardIds,
+  newParticipants,
   POLL_FAST_MS,
   POLL_IDLE_MS,
   SUBTITLE_CHARS,
@@ -93,6 +96,127 @@ describe('newEdgePairs', () => {
     const before = [post(1, 'lead', ['alpha'])]
     const after = [post(1, 'lead', ['alpha']), { ...post(2, 'swarm', ['lead']), notice: true }]
     expect([...newEdgePairs(before, after)]).toEqual([])
+  })
+})
+
+describe('cardStatus', () => {
+  const swarm = swarmView({})
+  const member = (overrides: { kind: 'tool' | 'message' | 'idle', label?: string, snippet?: string }, patch: Parameters<typeof withCurrent>[1] = {}) =>
+    withCurrent({ kind: overrides.kind, label: overrides.label ?? '', snippet: overrides.snippet ?? '', at: NOW - 1_000 }, patch)
+
+  it('reports a running tool as a verb and its detail', () => {
+    const row = cardStatus({
+      member: member({ kind: 'tool', label: 'mcp__playwright__browser_snapshot_file', snippet: '' }),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(row.verb).toBe('Running')
+    expect(row.detail).toBe('mcp__playwright__browser_sn…')
+    expect(row.tone).toBe('running')
+    expect(row.text).toBe('Running · mcp__playwright__browser_sn…')
+  })
+
+  it('reports a said line and an idle time, with the last post head as the detail', () => {
+    const said = cardStatus({
+      member: member({ kind: 'message', label: '', snippet: 'the lexer is done' }),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(said).toMatchObject({ verb: 'Said', detail: 'the lexer is done', tone: 'running' })
+
+    const posted = withCurrent(
+      { kind: 'idle', label: '', snippet: '', at: NOW - 5_000 },
+      { posts: { count: 2, lastAt: NOW, lastSeq: 2, lastText: 'ready for review\nand more' } },
+    )
+    const idle = cardStatus({ member: posted, coordinator: swarm.coordinator, swarm, now: NOW }, EN)
+    expect(idle.verb).toBe('Idle just now')
+    expect(idle.detail).toBe('ready for review')
+    expect(idle.tone).toBe('idle')
+    expect(idle.text).toBe('Idle just now · ready for review')
+
+    const later = cardStatus({
+      member: withCurrent({ kind: 'idle', label: '', snippet: '', at: NOW - 120_000 }),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(later.verb).toBe('Idle since 2m')
+    expect(later.detail).toBe('')
+    expect(later.text).toBe('Idle since 2m')
+  })
+
+  it('reports a running member with nothing read, a waiting member, and a stopped swarm', () => {
+    const running = cardStatus({
+      member: withCurrent(null, { state: 'running' }),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(running).toMatchObject({ verb: 'Running', tone: 'running' })
+
+    const waiting = cardStatus({
+      member: withCurrent(null, { state: 'waiting' }),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(waiting).toMatchObject({ verb: 'Waiting', tone: 'waiting' })
+
+    const closed = cardStatus({
+      member: withCurrent(null, { state: 'waiting' }),
+      coordinator: swarm.coordinator,
+      swarm: { ...swarm, status: 'closed' },
+      now: NOW,
+    }, KO)
+    expect(closed).toMatchObject({ verb: KO('statusClosed'), tone: 'stopped' })
+  })
+
+  it('reports the hub word and its own newest post', () => {
+    const hub = cardStatus({
+      coordinator: { ...swarm.coordinator, activity: 'unknown', posts: { count: 3, lastAt: NOW, lastSeq: 3, lastText: 'kickoff sent' } },
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(hub.verb).toBe('Unknown')
+    expect(hub.detail).toBe('kickoff sent')
+    expect(hub.tone).toBe('idle')
+
+    const running = cardStatus({
+      coordinator: { ...swarm.coordinator, activity: 'running', posts: { count: 0, lastAt: null, lastSeq: null, lastText: null } },
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(running).toMatchObject({ verb: 'Running', detail: '', tone: 'running', text: 'Running' })
+  })
+})
+
+describe('newParticipants', () => {
+  it('marks every card on the first paint', () => {
+    expect([...newParticipants(null, ['lead', 'a'])]).toEqual(['lead', 'a'])
+  })
+
+  it('marks only the participant that was not drawn before', () => {
+    expect([...newParticipants(['lead', 'a'], ['lead', 'a'])]).toEqual([])
+    expect([...newParticipants(['lead', 'a'], ['lead', 'a', 'b'])]).toEqual(['b'])
+  })
+
+  it('leaves a killed member out of the cards it reads', () => {
+    const swarm = swarmView({
+      members: [memberView({ name: 'parser', state: 'running' }), memberView({ name: 'gone', state: 'killed' })],
+    })
+    expect(drawnCardIds(swarm, false)).toEqual(['lead', 'parser'])
+  })
+
+  it('reads the cards a payload draws, including the group', () => {
+    const waiting = swarmView({
+      members: ['one', 'two', 'three'].map(name => memberView({ name, state: 'waiting' })),
+    })
+    expect(drawnCardIds(waiting, false)).toEqual(['lead', 'fold:idle:lead'])
+    expect(drawnCardIds(waiting, true)).toEqual(['lead', 'one', 'two', 'three'])
+    const live = swarmView({ members: [memberView({ name: 'parser', state: 'running' })] })
+    expect(drawnCardIds(live, false)).toEqual(['lead', 'parser'])
   })
 })
 

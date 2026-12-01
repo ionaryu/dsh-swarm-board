@@ -453,47 +453,50 @@ const CSS = `
 }
 .sb-mode:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 1px; }
 .sb-hiveBody { display: flex; flex-direction: column; gap: 10px; }
-.sb-hive {
-  display: block;
-  width: 100%;
-  height: auto;
-  /* Beyond this the drawing would only scale up, so it stays centred instead. */
-  max-width: 760px;
-  margin: 0 auto;
-  border: 1px solid var(--dsw-alias-border-l1);
+/* The canvas: a dotted grid with no frame, and real cards on top of it. */
+.sb-hiveScroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+}
+.sb-hiveCanvas {
+  position: relative;
   border-radius: var(--sb-radius);
-  background: var(--dsw-alias-bg-layer-1);
+  background-color: var(--dsw-alias-bg-layer-1);
+  background-image: radial-gradient(var(--dsw-alias-border-l2) 1px, transparent 1px);
+  background-size: 16px 16px;
+  background-position: 0 0;
+}
+.sb-hiveEdges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 .sb-hiveEdge {
   stroke: var(--sb-edge-accent);
   stroke-linecap: round;
-  /* A solid edge is the default; only the newest and waiting edges carry a
-     dash, so the graph never reads as bare nodes. */
-  stroke-dasharray: none;
+  /* Round dots: a zero-length dash with a round cap, at a six-unit pitch. */
+  stroke-dasharray: 0 6;
   stroke-dashoffset: 0;
-}
-/* The draw-in belongs to a pair that is new in this payload: a settled edge has
-   no animation at all, so a repoll cannot make the graph flicker. */
-.sb-hiveEdgeGroup[data-enter='true'] .sb-hiveEdge:not([data-animated='true']) {
-  animation: sb-draw 380ms ease-out;
+  fill: none;
 }
 .sb-hiveEdge[data-tone='back'] { stroke: var(--sb-edge-back); }
 .sb-hiveEdge[data-tone='peer'] { stroke: var(--sb-edge-peer); }
 .sb-hiveEdge[data-tone='warn'] { stroke: var(--sb-edge-warn); }
 .sb-hiveEdge[data-tone='grey'] { stroke: var(--sb-edge-grey); }
-.sb-hiveEdge[data-dash='waiting'] { stroke-dasharray: 4 3; }
 .sb-hiveEdge[data-animated='true'] {
-  stroke-dasharray: 7 4;
-  animation: sb-flow 1.1s linear infinite;
+  stroke-dasharray: 0 7;
+  animation: sb-flow 1.4s linear infinite;
 }
-.sb-hiveEdgeHit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
-.sb-hiveEdgeGroup { transition: opacity 120ms ease; }
+.sb-hiveEdgeHit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
+.sb-hiveEdgeGroup { transition: opacity 120ms ease; pointer-events: stroke; }
 /* Hover and focus dim on the group, so the contract's own opacity stays. */
-.sb-hiveEdgeGroup[data-dim='true'] { opacity: 0.16; }
+.sb-hiveEdgeGroup[data-dim='true'] { opacity: 0.22; }
+.sb-hiveEdgeGroup[data-hovered='true'] { opacity: 1; }
+.sb-hiveEdgeGroup[data-hovered='true'] .sb-hiveEdge { stroke-width: 2; }
 .sb-hiveEdgeGroup:focus-visible { outline: none; }
-.sb-hiveEdgeGroup:focus-visible .sb-hiveEdge {
-  stroke-width: 3;
-  filter: brightness(1.2);
+.sb-hiveEdgeGroup[data-enter='true'] .sb-hiveEdge:not([data-animated='true']) {
+  animation: sb-draw 380ms ease-out;
 }
 .sb-hiveSeq {
   fill: var(--dsw-alias-label-secondary);
@@ -501,53 +504,122 @@ const CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
-.sb-hiveNode { cursor: pointer; }
-.sb-hiveNode[data-kind='coordinator'] { cursor: default; }
-.sb-hiveRing { fill: none; stroke: var(--dsw-alias-border-l2); stroke-width: 2; }
-.sb-hiveNode[data-kind='coordinator'] .sb-hiveRing { stroke: var(--sb-accent); stroke-width: 2.5; }
-.sb-hiveNode[data-state='running'] .sb-hiveRing {
-  stroke: var(--dsw-alias-state-success-primary);
+
+/* One card. */
+.sb-card {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  cursor: pointer;
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.sb-card[data-kind='coordinator'], .sb-card[data-kind='member'] { cursor: pointer; }
+.sb-card[data-kind='coordinator'] { cursor: default; }
+.sb-card[data-state='running'] {
+  border: 2px solid var(--sb-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-accent) 14%, transparent);
+}
+.sb-card[data-kind='group'], .sb-card[data-state='waiting'] { border-style: dashed; }
+.sb-card[data-kind='coordinator'] { border-style: solid; }
+.sb-card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent); }
+.sb-card[data-selected='true'] { box-shadow: 0 0 0 2px var(--sb-accent); }
+.sb-card:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 2px; }
+.sb-cardChip {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.sb-cardTitle {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.sb-cardBody {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-tertiary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.sb-cardRule {
+  height: 1px;
+  margin: 2px -16px 0;
+  background: var(--dsw-alias-border-l1);
+}
+.sb-cardStatus {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--sb-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-cardDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+}
+.sb-cardStatus[data-tone='running'] .sb-cardDot {
+  background: var(--dsw-alias-state-success-primary);
+  border-color: var(--dsw-alias-state-success-primary);
   animation: sb-pulse 1.8s ease-in-out infinite;
 }
-.sb-hiveNode[data-selected='true'] .sb-hiveRing { stroke: var(--sb-accent); stroke-width: 3; }
-.sb-hiveDisc { fill: var(--dsw-alias-bg-layer-2); }
-.sb-hiveAvatar rect { fill: currentColor; }
-.sb-hiveName {
-  fill: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  font-family: var(--dsw-font-family);
-  pointer-events: none;
+.sb-cardStatus[data-tone='idle'] { color: var(--dsw-alias-label-tertiary); }
+.sb-cardStatus[data-tone='waiting'] { color: var(--dsw-alias-label-tertiary); }
+.sb-cardStatus[data-tone='stopped'] { color: var(--dsw-alias-label-tertiary); }
+.sb-cardVerb { flex: none; font-weight: 500; }
+.sb-cardDetail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsw-alias-label-secondary); }
+.sb-cardFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
 }
-.sb-hiveNode:hover .sb-hiveName,
-.sb-hiveNode[data-selected='true'] .sb-hiveName { fill: var(--dsw-alias-label-primary); }
-.sb-hiveBadge circle {
-  fill: var(--dsw-alias-bg-layer-2);
-  stroke: var(--dsw-alias-border-l2);
-  stroke-width: 1;
+.sb-cardChevron { color: var(--dsw-alias-label-tertiary); }
+/* Motion: cards enter only when their participant is new. */
+.sb-card[data-enter='true'] { animation: sb-card-in 220ms ease-out both; }
+@keyframes sb-card-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
 }
-.sb-hiveBadge text {
-  fill: var(--dsw-alias-label-secondary);
-  font-size: 9px;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--dsw-font-family);
+@media (prefers-reduced-motion: reduce) {
+  .sb-card, .sb-card[data-enter='true'] { animation: none; transition: none; }
+  .sb-cardStatus[data-tone='running'] .sb-cardDot, .sb-card[data-enter='true'] { animation: none; }
+  .sb-hiveEdge, .sb-hiveEdge[data-animated='true'], .sb-hiveEdgeGroup[data-enter='true'] .sb-hiveEdge, .sb-liveDotPulse { animation: none; }
+  .sb-card:hover { transform: none; }
 }
-.sb-hiveSubtitle {
-  fill: var(--dsw-alias-label-tertiary);
-  font-size: 9px;
-  font-family: var(--dsw-font-family);
-  pointer-events: none;
-}
-.sb-hiveGroupGlyph {
-  stroke: var(--dsw-alias-label-secondary);
-  fill: none;
-  pointer-events: none;
-}
-.sb-hiveNode[data-kind='group']:hover .sb-hiveGroupGlyph { stroke: var(--dsw-alias-accent, var(--sb-accent)); }
-.sb-hiveNode[data-kind='group'] .sb-hiveRing {
-  stroke: var(--dsw-alias-border-l2);
-  stroke-dasharray: 4 3;
-}
-.sb-hiveNode[data-kind='group']:hover .sb-hiveRing { stroke: var(--sb-accent); }
 .sb-ticker {
   margin: 0;
   font-size: 11px;
@@ -561,14 +633,7 @@ const CSS = `
 .sb-hiveCollapse { align-self: flex-start; }
 .sb-liveDotPulse { animation: sb-dot 1.6s ease-in-out infinite; }
 /* Motion: entrance, edge draw-in, newest flow, one-shot flash. */
-.sb-hiveNodeBody {
-  animation: sb-node-in 240ms ease-out both;
-  transform-box: fill-box;
-  transform-origin: center;
-}
 .sb-hiveEdgeGroup[data-flash='true'] { animation: sb-flash 700ms ease-out 1; }
-@keyframes sb-node-in {
-  from { opacity: 0; transform: scale(0.86); }
   to { opacity: 1; transform: scale(1); }
 }
 @keyframes sb-dot {
@@ -580,14 +645,7 @@ const CSS = `
   35% { opacity: 1; }
   100% { opacity: 0.7; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .sb-hiveNodeBody { animation: none; }
-  .sb-hiveEdge, .sb-hiveEdge[data-animated='true'], .sb-hiveEdgeGroup[data-flash='true'] { animation: none; }
-  .sb-hiveNode[data-state='running'] .sb-hiveRing { animation: none; stroke-opacity: 1; }
-  .sb-liveDotPulse { animation: none; }
-}
-.sb-hiveNode:focus-visible { outline: none; }
-.sb-hiveNode:focus-visible .sb-hiveRing { stroke: var(--sb-accent); stroke-width: 3; }
+
 .sb-hiveSelection {
   display: flex;
   flex-direction: column;

@@ -39,6 +39,10 @@ export async function buildClientScript() {
     format: 'cjs',
     target: 'es2022',
     legalComments: 'none',
+    // The vendored graph is JSX; the client bundle builds it with the automatic
+    // runtime, which the shell's module table supplies as `react/jsx-runtime`.
+    jsx: 'automatic',
+    jsxImportSource: 'react',
     external: PLATFORM_MODULES,
   })
   const output = result.outputFiles?.[0]

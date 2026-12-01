@@ -16,14 +16,14 @@
  * @module dsh-swarm-board/client/panel
  */
 
-import { createElement as h, useEffect, useMemo, useState, type ReactElement } from 'react'
+import { createElement as h, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import type { SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
 import { fetchSnapshot, postStop } from './api.ts'
 import type { UseSessions } from './context.ts'
 import { chipLabelKey, statusChip, titleOf } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
-import { arrivedSeq, newEdgePairs, pollInterval } from './live.ts'
+import { arrivedSeq, drawnCardIds, newEdgePairs, newParticipants, pollInterval } from './live.ts'
 import { startPolling } from './poll.ts'
 import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts'
 import {
@@ -98,7 +98,10 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   // The holder is state so it survives renders, and is written during render the
   // way `cadence` is: the value is a record of what is already on screen, not
   // something a render has to react to.
-  const [drawn] = useState<{ posts: readonly SnapshotPost[] | null }>({ posts: null })
+  const [drawn] = useState<{ posts: readonly SnapshotPost[] | null, cards: readonly string[] | null }>({
+    posts: null,
+    cards: null,
+  })
   // The poll reads this holder on every schedule, so a running member speeds the
   // loop up without restarting it.
   const cadence = useMemo(() => ({ running: 0 }), [])
@@ -157,7 +160,12 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   // Edges draw in only when their pair is new since the board that was on
   // screen; a repaint of the same board renders every edge settled.
   const enteringEdges = newEdgePairs(drawn.posts, swarmOf?.posts ?? [])
+  // Cards follow the same rule as the connectors: only a participant that was
+  // not on the canvas before plays the entrance.
+  const cardIds = swarmOf === null ? [] : drawnCardIds(swarmOf, groupOpen)
+  const enteringCards = newParticipants(drawn.cards, cardIds)
   drawn.posts = swarmOf?.posts ?? null
+  drawn.cards = cardIds
   const nodes: unknown[] = []
   if (state.kind === 'error' && body !== undefined) {
     nodes.push(h('p', { className: 'sb-banner', key: 'banner' }, `${t('errorTitle')}: ${state.message}`))
@@ -206,6 +214,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
         members: { query: memberQuery, setQuery: setMemberQuery },
         graph: {
           entering: enteringEdges,
+          enteringCards,
           reveal,
           setReveal,
           mode: graphMode,
@@ -231,7 +240,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
     className: 'sb-panel',
     'data-panel': 'swarm-board',
     'aria-label': t('panel'),
-  }, ...nodes)
+  }, ...nodes as ReactNode[])
 }
 
 /** Everything one tab needs beyond the payload and the chrome. */
@@ -248,6 +257,8 @@ interface ViewState {
   readonly graph: {
     /** Edges whose pair is new in this payload, so only they draw in. */
     readonly entering: ReadonlySet<string>
+    /** Cards whose participant is new in this payload. */
+    readonly enteringCards: ReadonlySet<string>
     readonly reveal: number
     readonly setReveal: (reveal: number) => void
     readonly mode: GraphMode
@@ -266,7 +277,7 @@ function view(swarm: SnapshotSwarm, tab: PanelTab, chrome: Chrome, state: ViewSt
     case 'overview': return overviewView(swarm, chrome, state.progressOpen, state.toggleProgress)
     case 'board': return boardView(swarm, chrome, state.board)
     case 'members': return membersView(swarm, chrome, state.members)
-    case 'graph': return graphView(swarm, chrome, state.graph, state.graph.entering)
+    case 'graph': return graphView(swarm, chrome, state.graph, state.graph.entering, state.graph.enteringCards)
   }
 }
 

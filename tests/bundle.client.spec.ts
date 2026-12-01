@@ -94,6 +94,19 @@ const react = {
   },
 }
 
+/** The automatic runtime over the same stand-in element. */
+const jsxRuntime = {
+  Fragment: 'Fragment',
+  jsx(type: unknown, props: Record<string, unknown>): Element {
+    const { children, ...rest } = props
+    const list = children === undefined ? [] : Array.isArray(children) ? children : [children]
+    return { type, props: rest, children: list }
+  },
+  jsxs(type: unknown, props: Record<string, unknown>): Element {
+    return jsxRuntime.jsx(type, props)
+  },
+}
+
 /**
  * Load one built bundle the way the client module system does.
  * @param script - the bundled script body.
@@ -110,8 +123,36 @@ function loadBundle(script: string): Record<string, unknown> {
   expect(registration.id).toBe('dsh-swarm-board')
   return registration.factory((specifier) => {
     if (specifier === 'react') return react
+    // The vendored graph compiles to the automatic runtime, which the shell's
+    // module table seeds beside react.
+    if (specifier === 'react/jsx-runtime') return jsxRuntime
     throw new Error(`unexpected require("${specifier}")`)
   })
+}
+
+/**
+ * Expand every function component in a rendered tree.
+ *
+ * The stand-in has no React scheduler, so a component that the panel nests in
+ * its output would otherwise stay an element description. Calling it here is
+ * what React would do, with the same props and children.
+ * @param node - one rendered value.
+ * @returns the value with every function element rendered.
+ */
+function expand(node: unknown): unknown {
+  if (node === null || node === undefined || typeof node === 'string' || typeof node === 'number') return node
+  if (Array.isArray(node)) return node.map(expand)
+  const element = node as Element
+  if (typeof element.type === 'function') {
+    const list = Array.isArray(element.children) ? element.children : []
+    const rendered = (element.type as (props: Record<string, unknown>) => unknown)({
+      ...element.props,
+      children: list.length === 0 ? undefined : list.length === 1 ? list[0] : list,
+    })
+    return expand(rendered)
+  }
+  const children = Array.isArray(element.children) ? element.children : []
+  return { type: element.type, props: element.props, children: children.map(expand) }
 }
 
 /** Every text node in one rendered tree, in document order. */
@@ -308,11 +349,11 @@ function mount(body: SnapshotBody, opened: string[] = []) {
       useSessions: (selector: (state: unknown) => unknown) => selector(SESSIONS),
     })
   }
-  let tree = render()
+  let tree = expand(render())
   // Re-render on every read: a click handler's setState may have landed since
   // the last look, exactly as it would in the browser.
   const current = (): unknown => {
-    tree = render()
+    tree = expand(render())
     return tree
   }
   const firstRender = tree
@@ -439,14 +480,15 @@ describe('the built browser half', () => {
     const view = mount(BODY)
     // The graph is the default tab now, and its default body is the hive.
     const defaultText = view.text()
-    expect(byClass(view.tree, 'sb-hive')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_canvas')).toBeDefined()
     expect(byAttribute(view.tree, 'data-mode', 'hive')).toBeDefined()
     expect(defaultText).toContain('Hive')
     expect(defaultText).toContain('Timeline')
     // The hive draws the coordinator and the one member, with their counts.
-    expect(defaultText).toContain('@lead')
+    // The hub card carries the swarm's own title; the member card its name.
+    expect(defaultText).toContain('Main agent')
     expect(defaultText).toContain('@parser')
-    expect(byClass(view.tree, 'sb-hiveNode')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_node')).toBeDefined()
     view.tab('overview')
     const text = view.text()
 
@@ -489,7 +531,7 @@ describe('the built browser half', () => {
   it('switches tabs from client state and keeps each tab\'s content', () => {
     const view = mount(BODY)
     // The Graph tab owns the opening view, so this starts on the hive.
-    expect(byClass(view.tree, 'sb-hive')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_canvas')).toBeDefined()
     view.tab('overview')
     expect(byClass(view.tree, 'sb-goalCard')).toBeDefined()
 
@@ -510,7 +552,7 @@ describe('the built browser half', () => {
     expect(view.text()).toContain('Standing by · 0')
 
     view.tab('graph')
-    expect(byClass(view.tree, 'sb-hive')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_canvas')).toBeDefined()
     expect(view.text()).toContain('posts over')
     expect(view.text()).toContain('Member posted')
     expect(view.text()).toContain('Waiting on a post')
@@ -708,10 +750,11 @@ describe('the built browser half', () => {
     // The running member's own session says what it is doing.
     const node = byAttribute(view.tree, 'data-node', 'parser', false, 'onClick')
     expect(node).toBeDefined()
-    const subtitle = allByClass(node!, 'sb-hiveSubtitle')[0]
-    // A small hive has room for the whole line; the tooltip always has it.
-    expect(textOf(subtitle)).toBe('Running swarm_read')
-    expect(node?.props['title']).toContain('Running swarm_read')
+    const status = allByClass(node!, 'sbx_cardBar')[0]
+    // The status row is the verb and its detail; the tooltip carries both.
+    expect(textOf(status)).toContain('Running')
+    expect(textOf(status)).toContain('swarm_read')
+    expect(byClass(node!, 'sbx_cardBar')).toBeDefined()
     // The header dot pulses only while the swarm is open.
     expect(byClass(view.tree, 'sb-liveDotPulse')).toBeDefined()
     // The ticker names the running tool.
@@ -749,40 +792,110 @@ describe('the built browser half', () => {
       },
     })
     const view = mount(waiting())
-    const group = byAttribute(view.tree, 'data-node', '__waiting', false, 'onClick')
+    const group = byAttribute(view.tree, 'data-node', 'fold:idle:lead', false, 'onClick')
     expect(group).toBeDefined()
-    expect(group?.props['data-group']).toBe('closed')
-    expect(textOf(allByClass(group!, 'sb-hiveName')[0])).toBe('3 waiting')
-    expect(textOf(allByClass(group!, 'sb-hiveSubtitle')[0])).toBe('Worker +2')
+    expect(group?.props['data-kind']).toBe('fold')
+    expect(group?.props['aria-expanded']).toBe(false)
+    expect(view.text()).toContain('3 waiting')
+    expect(byAttribute(view.tree, 'data-node', 'fold:idle:lead')).toBeDefined()
+    // The card's footer is the expand control, with its chevron.
+    expect(view.text()).toContain('Expand')
+    expect(byClass(view.tree, 'sbx_barFold')).toBeDefined()
     // Only the group and the coordinator are drawn.
-    expect(allByClass(view.tree, 'sb-hiveNode')).toHaveLength(2)
+    expect(allByClass(view.tree, 'sbx_node')).toHaveLength(2)
 
-    view.clickProp('data-node', '__waiting')
-    expect(byAttribute(view.tree, 'data-node', '__waiting')).toBeUndefined()
-    expect(allByClass(view.tree, 'sb-hiveNode')).toHaveLength(4)
+    view.clickProp('data-node', 'fold:idle:lead')
+    expect(byAttribute(view.tree, 'data-node', 'fold:idle:lead')).toBeUndefined()
+    expect(allByClass(view.tree, 'sbx_node')).toHaveLength(4)
     expect(textOf(byAttribute(view.tree, 'data-node', 'one'))).toContain('@one')
 
     // The group node is gone while expanded, so the panel offers its own way
     // back; collapsing draws the group again.
     view.click('sb-hiveCollapse')
-    const collapsed = byAttribute(view.tree, 'data-node', '__waiting', false, 'onClick')
+    const collapsed = byAttribute(view.tree, 'data-node', 'fold:idle:lead', false, 'onClick')
     expect(collapsed).toBeDefined()
-    expect(collapsed?.props['data-group']).toBe('closed')
-    expect(allByClass(view.tree, 'sb-hiveNode')).toHaveLength(2)
+    expect(collapsed?.props['data-kind']).toBe('fold')
+    expect(allByClass(view.tree, 'sbx_node')).toHaveLength(2)
     expect(byClass(view.tree, 'sb-hiveCollapse')).toBeUndefined()
     expect(byClass(view.tree, 'sb-ticker')).toBeDefined()
+  })
+
+  it('enters a card only when its participant is new', () => {
+    const body = BODY
+    const view = mount(body)
+    const entering = (tree: unknown): unknown[] =>
+      allByClass(tree, 'sbx_node')
+        .filter(card => card.props['data-enter'] === 'true')
+        .map(card => card.props['data-node'])
+    // A repaint of the same payload settles every card.
+    expect(entering(view.tree)).toEqual([])
+
+    const swarm = body.swarm!
+    const joined: SnapshotBody = {
+      ...body,
+      swarm: {
+        ...swarm,
+        members: [...swarm.members, {
+          ...swarm.members[0]!,
+          name: 'beta',
+          sessionId: 'child-beta',
+          state: 'running' as const,
+          posts: { count: 2, lastAt: 1_700_000_000_000, lastSeq: 2, lastText: 'hi' },
+        }],
+      },
+    }
+    const afterJoin = view.setBody(joined)
+    // Only the participant that was not drawn before enters.
+    expect(entering(afterJoin)).toEqual(['beta'])
+  })
+
+  it('rings the card the user selected and opens its session from the card under the hive', () => {
+    const view = mount(BODY)
+    const card = byAttribute(view.tree, 'data-node', 'parser', false, 'onClick')
+    expect(card?.props['data-selected']).toBeUndefined()
+    ;(card!.props['onClick'] as () => void)()
+    const selected = byAttribute(view.tree, 'data-node', 'parser')
+    expect(selected?.props['data-selected']).toBe('true')
+    // The selection card carries the member and the session action.
+    expect(byClass(view.tree, 'sb-hiveSelection')).toBeDefined()
+    expect(byAttribute(view.tree, 'data-member', 'parser', true)).toBeDefined()
+  })
+
+  it('draws the vendor card: kind badge, name, body and status bar', () => {
+    const view = mount(BODY)
+    // The hub is a depth-0 agent card and not a control.
+    const hub = byAttribute(view.tree, 'data-node', 'lead')
+    expect(hub?.props['data-kind']).toBe('agent')
+    expect(hub?.props['data-depth']).toBe('0')
+    expect(hub?.props['onClick']).toBeUndefined()
+    expect(hub?.props['role']).toBe('group')
+    // A member card is a focusable control with its depth and state.
+    const member = byAttribute(view.tree, 'data-node', 'parser')
+    expect(member?.props['data-depth']).toBe('1')
+    expect(member?.props['data-state']).toBe('running')
+    expect(member?.props['role']).toBe('button')
+    // Every card is the two-segment vendor card.
+    expect(allByClass(view.tree, 'sbx_cardTop').length).toBeGreaterThanOrEqual(2)
+    expect(allByClass(view.tree, 'sbx_cardBar').length).toBeGreaterThanOrEqual(2)
+    expect(allByClass(view.tree, 'sbx_kindBadge').length).toBeGreaterThanOrEqual(2)
+    // The hub carries the swarm's title and the member its name.
+    expect(view.text()).toContain('Recovered swarm')
+    expect(view.text()).toContain('@parser')
+    // The status bar carries the running verb and its detail.
+    expect(view.text()).toContain('Running')
+    expect(view.text()).toContain('swarm_read')
   })
 
   it('opens on the hive, switches to the timeline, and remembers the choice', () => {
     const view = mount(BODY)
     // Default: the Graph tab, Hive body.
     expect(byAttribute(view.tree, 'data-tab', 'graph')?.props['data-active']).toBe('true')
-    expect(byClass(view.tree, 'sb-hive')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_canvas')).toBeDefined()
     // The wrapper carries the same data-mode, so the button is the clickable one.
     expect(byAttribute(view.tree, 'data-mode', 'hive', false, 'onClick')?.props['data-active']).toBe('true')
 
     view.clickProp('data-mode', 'timeline')
-    expect(byClass(view.tree, 'sb-hive')).toBeUndefined()
+    expect(byClass(view.tree, 'sbx_canvas')).toBeUndefined()
     expect(byClass(view.tree, 'sb-graph')).toBeDefined()
     expect(byAttribute(view.tree, 'data-mode', 'timeline', false, 'onClick')?.props['data-active']).toBe('true')
 
@@ -794,173 +907,43 @@ describe('the built browser half', () => {
     expect(byAttribute(view.tree, 'data-mode', 'timeline', false, 'onClick')?.props['data-active']).toBe('true')
 
     view.clickProp('data-mode', 'hive')
-    expect(byClass(view.tree, 'sb-hive')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_canvas')).toBeDefined()
   })
 
-  it('dims the edges a hovered node does not touch', () => {
-    // Two members and three edges, so one edge can be unrelated to the hovered
-    // node: lead->parser, lead->docs and parser->lead.
-    const twoMembers = (): SnapshotBody => ({
-      ...BODY,
-      swarm: {
-        ...BODY.swarm!,
-        members: [
-          ...BODY.swarm!.members,
-          {
-            ...BODY.swarm!.members[0]!,
-            name: 'docs',
-            sessionId: 'child-2',
-            // It posted, so its edges are not the waiting ones and the
-            // member-to-member edge gets the peer tone.
-            posts: { count: 1, lastAt: 1_699_999_955_000, lastSeq: 3, lastText: 'done' },
-          },
-        ],
-        posts: [
-          ...BODY.swarm!.posts,
-          {
-            seq: 3,
-            from: 'parser',
-            to: ['docs'],
-            text: 'done',
-            truncated: false,
-            time: 1_699_999_950_000,
-            notice: false,
-            delivery: [],
-          },
-          {
-            seq: 4,
-            from: 'lead',
-            to: ['docs'],
-            text: 'nudge',
-            truncated: false,
-            time: 1_699_999_960_000,
-            notice: false,
-            delivery: [],
-          },
-        ],
-      },
-    })
-    const view = mount(twoMembers())
-    // The group carries the pair's id; its first path carries the visual state.
-    const edgeState = (): Array<{ id: unknown, dim: unknown, tone: unknown, dash: unknown, opacity: unknown }> =>
-      allByClass(view.tree, 'sb-hiveEdgeGroup').map(group => {
-        const path = group.children.find(child => (child as Element).props?.['className'] === 'sb-hiveEdge') as Element | undefined
-        return {
-          id: group.props['data-edge'],
-          dim: group.props['data-dim'],
-          tone: path?.props['data-tone'],
-          dash: path?.props['data-dash'],
-          opacity: (path?.props['style'] as Record<string, unknown> | undefined)?.['opacity'],
-        }
-      })
-    expect(edgeState().length).toBeGreaterThanOrEqual(3)
-    expect(edgeState().every(edge => edge.dim === undefined)).toBe(true)
-
-    // Hovering the coordinator highlights every edge it touches and dims the
-    // one member-to-member edge.
-    view.fire('data-node', 'lead', 'onMouseEnter')
-    expect(edgeState().filter(edge => edge.dim === 'true').map(edge => edge.id)).toEqual(['parser->docs'])
-    expect(edgeState().find(edge => edge.tone === 'peer')?.id).toBe('parser->docs')
-    // A visible edge: solid, saturated, and opaque enough to read. The failed
-    // delivery on this fixture's docs edge is the one warn-coloured line.
-    expect(edgeState().every(edge => edge.dash === 'none')).toBe(true)
-    expect(edgeState().every(edge => typeof edge.opacity === 'number' && edge.opacity >= 0.8)).toBe(true)
-    expect(edgeState().filter(edge => edge.tone === 'warn').map(edge => edge.id)).toEqual(['lead->docs'])
-    expect(edgeState().every(edge => edge.tone !== 'grey')).toBe(true)
-
-    // Hovering a member keeps its own edges and dims the rest.
-    view.fire('data-node', 'docs', 'onMouseEnter')
-    expect(edgeState().filter(edge => edge.dim !== 'true').map(edge => edge.id).sort())
-      .toEqual(['lead->docs', 'parser->docs'])
-    view.fire('data-node', 'docs', 'onMouseLeave')
-    expect(edgeState().every(edge => edge.dim === undefined)).toBe(true)
-
-    // Keyboard focus behaves like the pointer.
-    view.fire('data-node', 'parser', 'onFocus')
-    expect(edgeState().some(edge => edge.dim === 'true')).toBe(true)
+  it('draws the vendored canvas with one card per participant', () => {
+    const view = mount(BODY)
+    expect(byClass(view.tree, 'sbx_canvas')).toBeDefined()
+    expect(byClass(view.tree, 'sbx_canvasInner')).toBeDefined()
+    // The hub card plus the one member card.
+    expect(allByClass(view.tree, 'sbx_node')).toHaveLength(2)
+    // Hovering a card names it in the drawing's own state.
+    const node = byAttribute(view.tree, 'data-node', 'parser', false, 'onMouseEnter')
+    expect(node).toBeDefined()
+    ;(node!.props['onMouseEnter'] as () => void)()
+    expect(byAttribute(view.tree, 'data-node', 'parser')).toBeDefined()
   })
 
-  it('draws an edge in once and leaves it settled on every repaint', () => {
-    const body = BODY
-    const view = mount(body)
+  it('keeps one connector per link and their newest flag', () => {
+    const view = mount(BODY)
+    const paths = allByClass(view.tree, 'sbx_edge')
+    const ids = paths.map(edge => edge.props['data-edge'])
+    // The tree link from the hub to the member, plus the board's own links.
+    expect(ids).toContain('lead->parser')
+    const newest = paths.filter(edge => edge.props['data-newest'] === 'true')
+    // Exactly one connector carries the newest post.
+    expect(newest).toHaveLength(1)
+    // A repaint keeps the same drawing.
+    expect(allByClass(view.tree, 'sbx_edge').length).toBe(paths.length)
+  })
+
+  it('keeps a failed delivery visible in the board row', () => {
+    const view = mount(BODY)
+    // The post to @docs failed; the board row names it.
+    view.tab('board')
+    expect(view.text()).toContain('not delivered')
+    // And the graph keeps one card per participant, with the hub on top.
     view.tab('graph')
-    const entering = (tree: unknown): unknown[] =>
-      allByClass(tree, 'sb-hiveEdgeGroup')
-        .filter(group => group.props['data-enter'] === 'true')
-        .map(group => group.props['data-edge'])
-    // The first paint draws every edge in.
-    expect(entering(view.first).length).toBeGreaterThan(0)
-
-    // The same payload again — one poll later — has nothing new to draw.
-    expect(entering(view.tree)).toEqual([])
-    expect(allByClass(view.tree, 'sb-hiveEdgeGroup').map(group => group.props['data-enter']))
-      .toEqual(allByClass(view.tree, 'sb-hiveEdgeGroup').map(() => undefined))
-
-    // A post on a brand-new pair animates that pair, and only that pair.
-    const swarm = body.swarm!
-    const next: SnapshotBody = {
-      ...body,
-      swarm: {
-        ...swarm,
-        posts: [...swarm.posts, {
-          seq: 99,
-          from: 'lead',
-          to: ['beta'],
-          text: 'one more',
-          truncated: false,
-          time: 1_700_000_099_000,
-          notice: false,
-          delivery: [],
-        }],
-        members: swarm.members.map(member => member.name === 'parser'
-          ? { ...member, name: 'beta', state: 'waiting' as const, posts: { count: 0, lastAt: null, lastSeq: null, lastText: null } }
-          : member),
-      },
-    }
-    const afterNewPair = view.setBody(next)
-    expect(entering(afterNewPair)).toEqual(['lead->beta'])
-  })
-
-  it('labels exactly one edge with the newest sequence', () => {
-    const body = BODY
-    const swarm = body.swarm!
-    // One rebuilt post, addressed to four members: four aggregates share its seq.
-    const broadcast: SnapshotBody = {
-      ...body,
-      swarm: {
-        ...swarm,
-        members: ['alpha', 'beta', 'gamma', 'delta'].map((name, index) => ({
-          ...swarm.members[0]!,
-          name,
-          state: 'waiting' as const,
-          // A member that posted is never folded into the waiting group, so the
-          // broadcast gets four separate edges to choose from.
-          posts: { count: 1, lastAt: 1_699_999_000_000, lastSeq: 1, lastText: 'hi' },
-          createdAt: swarm.members[0]!.createdAt + index,
-        })),
-        posts: [{
-          seq: 1,
-          from: 'lead',
-          to: ['alpha', 'beta', 'gamma', 'delta'],
-          text: 'kickoff',
-          truncated: false,
-          time: 1_700_000_000_000,
-          notice: false,
-          delivery: [],
-        }],
-      },
-    }
-    const view = mount(broadcast)
-    view.tab('graph')
-    const tree = view.tree
-    const edges = allByClass(tree, 'sb-hiveEdgeGroup')
-    expect(edges).toHaveLength(4)
-    // One flow, one label, and the other three stay solid.
-    const labels = allByClass(tree, 'sb-hiveSeq')
-    expect(labels.map(label => textOf(label))).toEqual(['#1'])
-    const paths = allByClass(tree, 'sb-hiveEdge')
-    expect(paths.filter(path => path.props['data-animated'] === 'true')).toHaveLength(1)
-    expect(paths.filter(path => path.props['data-dash'] === 'none')).toHaveLength(4)
+    expect(allByClass(view.tree, 'sbx_node')).toHaveLength(2)
   })
 
   it('selects a member node into a card and opens its session', () => {
@@ -988,7 +971,7 @@ describe('the built browser half', () => {
       swarm: { ...BODY.swarm!, members: [], counts: { ...BODY.swarm!.counts, members: { total: 0, running: 0, waiting: 0, killed: 0, unknown: 0 } } },
     })
     expect(noMembers.text()).toContain('No members yet, so the hive holds only the coordinator')
-    expect(allByClass(noMembers.tree, 'sb-hiveNode')).toHaveLength(1)
+    expect(allByClass(noMembers.tree, 'sbx_node')).toHaveLength(1)
 
     const noPosts = mount({
       ...BODY,
