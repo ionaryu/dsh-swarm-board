@@ -583,6 +583,7 @@ function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState): ReactElement
     key: `edge-${edge.id}`,
     className: 'sb-hiveEdgeGroup',
     'data-edge': edge.id,
+    'data-dim': dim ? 'true' : undefined,
     'data-flash': state.flashSeq !== null && edge.seq === state.flashSeq ? 'true' : undefined,
     tabIndex: 0,
     role: 'img',
@@ -595,15 +596,17 @@ function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState): ReactElement
   h('path', { className: 'sb-hiveEdgeHit', d: edge.path }),
   h('path', {
     className: 'sb-hiveEdge',
-    'data-direction': edge.direction,
-    'data-failed': edge.failed ? 'true' : undefined,
-    'data-waiting': edge.waiting ? 'true' : undefined,
-    'data-newest': edge.newest ? 'true' : undefined,
-    'data-dim': dim ? 'true' : undefined,
+    // The paint contract decides tone, width, opacity and dash; the stylesheet
+    // only maps a tone to a theme token.
+    'data-tone': edge.style.tone,
+    'data-dash': edge.style.dash,
+    'data-animated': edge.style.animated ? 'true' : undefined,
     d: edge.path,
-    pathLength: 1,
-    'stroke-width': edge.width,
+    'stroke-width': edge.style.width,
     fill: 'none',
+    // The drawn length feeds the draw-in animation, and the opacity is the
+    // contract's number rather than a stylesheet guess.
+    style: { opacity: edge.style.opacity, '--sb-edge-len': `${String(edge.length)}px` },
   }, edge.reason === null ? null : h('title', null, edge.reason)),
   edge.newest
     ? h('text', {

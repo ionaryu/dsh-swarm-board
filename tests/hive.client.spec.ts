@@ -12,6 +12,10 @@ import {
   HIVE_CENTER_Y,
   HIVE_COORDINATOR_RADIUS,
   HIVE_NODE_RADIUS,
+  EDGE_OPACITY,
+  EDGE_OPACITY_FAILED,
+  EDGE_OPACITY_WAITING,
+  edgeStyle,
   edgeWidth,
   hiveLayout,
 } from '../src/client/hive.ts'
@@ -180,6 +184,70 @@ describe('hiveLayout edges', () => {
     })
     expect(withNoise.edges).toEqual([])
     expect(withNoise.newestSeq).toBe(4)
+  })
+})
+
+describe('edgeStyle', () => {
+  /** A normal edge to a member that has posted. */
+  const normal = {
+    direction: 'out' as const,
+    failed: false,
+    waiting: false,
+    count: 1,
+    newest: false,
+  }
+
+  it('keeps a normal edge solid, saturated and visible', () => {
+    const style = edgeStyle(normal)
+    expect(style).toEqual({ tone: 'accent', width: 1.5, opacity: EDGE_OPACITY, dash: 'none', animated: false })
+    // The regression this guards: a solid edge must never take the muted tone
+    // or a dash, and its opacity must stay high enough to see.
+    expect(style.tone).not.toBe('grey')
+    expect(style.dash).toBe('none')
+    expect(style.opacity).toBeGreaterThanOrEqual(0.8)
+  })
+
+  it('colours the direction of a visible edge', () => {
+    expect(edgeStyle({ ...normal, direction: 'in' }).tone).toBe('back')
+    expect(edgeStyle({ ...normal, direction: 'peer' }).tone).toBe('peer')
+    expect(edgeStyle({ ...normal, direction: 'in' }).dash).toBe('none')
+    expect(edgeStyle({ ...normal, direction: 'peer' }).dash).toBe('none')
+  })
+
+  it('marks a failure in warn and a waiting target as the one muted dashed edge', () => {
+    const failed = edgeStyle({ ...normal, failed: true, count: 4 })
+    expect(failed.tone).toBe('warn')
+    expect(failed.opacity).toBe(EDGE_OPACITY_FAILED)
+    expect(failed.width).toBe(2.5)
+    const waiting = edgeStyle({ ...normal, waiting: true })
+    expect(waiting.tone).toBe('grey')
+    expect(waiting.opacity).toBe(EDGE_OPACITY_WAITING)
+    expect(waiting.dash).toBe('waiting')
+    // Failed and waiting at once keeps the dash and the warn colour.
+    const both = edgeStyle({ ...normal, failed: true, waiting: true })
+    expect([both.tone, both.dash]).toEqual(['warn', 'waiting'])
+  })
+
+  it('animates only the newest edge and widens by weight', () => {
+    expect(edgeStyle({ ...normal, newest: true }).animated).toBe(true)
+    expect(edgeStyle({ ...normal, count: 2 }).width).toBe(2)
+    expect(edgeStyle({ ...normal, count: 9 }).width).toBe(2.5)
+    expect(edgeStyle({ ...normal, count: 1 }).width).toBeLessThan(edgeStyle({ ...normal, count: 2 }).width)
+  })
+
+  it('paints every aggregated edge through the contract', () => {
+    const swarm = swarmView({ members: [member('parser', 1), member('docs', 0)] })
+    const posts = [
+      postView({ seq: 1, from: 'lead', to: ['parser'] }),
+      postView({ seq: 2, from: 'lead', to: ['docs'] }),
+    ]
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
+    expect(graph.edges.map(edge => [edge.id, edge.style.tone, edge.style.dash])).toEqual([
+      ['lead->parser', 'accent', 'none'],
+      ['lead->docs', 'grey', 'waiting'],
+    ])
+    // The path length the draw-in needs is real, not a placeholder.
+    expect(graph.edges.every(edge => edge.length > 0)).toBe(true)
   })
 })
 

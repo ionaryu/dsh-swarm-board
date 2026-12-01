@@ -94,7 +94,11 @@ export function currentLine(
     case 'message':
       return current.snippet === '' ? undefined : t('currentSaid', { text: current.snippet })
     case 'idle':
-      return t('currentIdle', { time: relativeTime(current.at, now, t) })
+      // Under a minute, "since now" would read wrong; the same boundary applies
+      // everywhere this line is reused (the members rows and the hive subtitle).
+      return now - current.at < 60_000
+        ? t('currentIdleJustNow')
+        : t('currentIdle', { time: relativeTime(current.at, now, t) })
   }
 }
 

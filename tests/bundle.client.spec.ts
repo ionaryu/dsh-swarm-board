@@ -794,7 +794,9 @@ describe('the built browser half', () => {
             ...BODY.swarm!.members[0]!,
             name: 'docs',
             sessionId: 'child-2',
-            posts: { count: 0, lastAt: null, lastSeq: null, lastText: null },
+            // It posted, so its edges are not the waiting ones and the
+            // member-to-member edge gets the peer tone.
+            posts: { count: 1, lastAt: 1_699_999_955_000, lastSeq: 3, lastText: 'done' },
           },
         ],
         posts: [
@@ -824,10 +826,16 @@ describe('the built browser half', () => {
     })
     const view = mount(twoMembers())
     // The group carries the pair's id; its first path carries the visual state.
-    const edgeState = (): Array<{ id: unknown, dim: unknown, direction: unknown }> =>
+    const edgeState = (): Array<{ id: unknown, dim: unknown, tone: unknown, dash: unknown, opacity: unknown }> =>
       allByClass(view.tree, 'sb-hiveEdgeGroup').map(group => {
         const path = group.children.find(child => (child as Element).props?.['className'] === 'sb-hiveEdge') as Element | undefined
-        return { id: group.props['data-edge'], dim: path?.props['data-dim'], direction: path?.props['data-direction'] }
+        return {
+          id: group.props['data-edge'],
+          dim: group.props['data-dim'],
+          tone: path?.props['data-tone'],
+          dash: path?.props['data-dash'],
+          opacity: (path?.props['style'] as Record<string, unknown> | undefined)?.['opacity'],
+        }
       })
     expect(edgeState().length).toBeGreaterThanOrEqual(3)
     expect(edgeState().every(edge => edge.dim === undefined)).toBe(true)
@@ -836,7 +844,13 @@ describe('the built browser half', () => {
     // one member-to-member edge.
     view.fire('data-node', 'lead', 'onMouseEnter')
     expect(edgeState().filter(edge => edge.dim === 'true').map(edge => edge.id)).toEqual(['parser->docs'])
-    expect(edgeState().find(edge => edge.direction === 'peer')?.id).toBe('parser->docs')
+    expect(edgeState().find(edge => edge.tone === 'peer')?.id).toBe('parser->docs')
+    // A visible edge: solid, saturated, and opaque enough to read. The failed
+    // delivery on this fixture's docs edge is the one warn-coloured line.
+    expect(edgeState().every(edge => edge.dash === 'none')).toBe(true)
+    expect(edgeState().every(edge => typeof edge.opacity === 'number' && edge.opacity >= 0.8)).toBe(true)
+    expect(edgeState().filter(edge => edge.tone === 'warn').map(edge => edge.id)).toEqual(['lead->docs'])
+    expect(edgeState().every(edge => edge.tone !== 'grey')).toBe(true)
 
     // Hovering a member keeps its own edges and dims the rest.
     view.fire('data-node', 'docs', 'onMouseEnter')

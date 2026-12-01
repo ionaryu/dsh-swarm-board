@@ -79,6 +79,10 @@ export interface HiveEdge {
   readonly count: number
   /** Stroke width, one of three steps. */
   readonly width: number
+  /** How this edge is painted. */
+  readonly style: EdgeStyle
+  /** Length of the drawn curve, for the draw-in animation. */
+  readonly length: number
   /** Quadratic path between the two node rims. */
   readonly path: string
   /** The newest post on this edge is the newest post of the board. */
@@ -135,9 +139,61 @@ function round(value: number): number {
 
 /** Stroke width for one pair, in three steps. */
 export function edgeWidth(count: number): number {
-  if (count >= 4) return 3
+  if (count >= 4) return 2.5
   if (count >= 2) return 2
-  return 1.25
+  return 1.5
+}
+
+/** Which paint one edge uses; the stylesheet owns the colour each one resolves to. */
+export type EdgeTone = 'accent' | 'back' | 'peer' | 'warn' | 'grey'
+
+/** How one edge is painted. */
+export interface EdgeStyle {
+  /** Colour family; the stylesheet maps it to a theme token. */
+  readonly tone: EdgeTone
+  /** Stroke width, by how many posts crossed the pair. */
+  readonly width: number
+  /** Stroke opacity; the only light one is the dashed waiting edge. */
+  readonly opacity: number
+  /** `none` draws a solid line; `waiting` draws the dashed one. */
+  readonly dash: 'none' | 'waiting'
+  /** The newest edge carries the flowing dash. */
+  readonly animated: boolean
+}
+
+/** Solid edges stay clearly visible; a waiting edge is the one muted line. */
+export const EDGE_OPACITY = 0.8
+/** A failed delivery reads at full strength. */
+export const EDGE_OPACITY_FAILED = 0.9
+/** The dashed waiting edge is muted, but never invisible. */
+export const EDGE_OPACITY_WAITING = 0.35
+
+/**
+ * The paint contract of one edge.
+ *
+ * Kept pure and separate from the stylesheet so a test can catch an edge that
+ * would render invisible: a solid edge never takes the muted waiting tone, and
+ * only the newest and waiting edges carry a dash.
+ * @param input - direction, failure, waiting and weight of one pair.
+ * @returns its tone, width, opacity, dash and whether it animates.
+ */
+export function edgeStyle(input: {
+  readonly direction: HiveDirection
+  readonly failed: boolean
+  readonly waiting: boolean
+  readonly count: number
+  readonly newest: boolean
+}): EdgeStyle {
+  const width = edgeWidth(input.count)
+  const dash = input.waiting ? 'waiting' : 'none'
+  if (input.failed) {
+    return { tone: 'warn', width, opacity: EDGE_OPACITY_FAILED, dash, animated: input.newest }
+  }
+  if (input.waiting) {
+    return { tone: 'grey', width, opacity: EDGE_OPACITY_WAITING, dash, animated: input.newest }
+  }
+  const tone: EdgeTone = input.direction === 'out' ? 'accent' : input.direction === 'in' ? 'back' : 'peer'
+  return { tone, width, opacity: EDGE_OPACITY, dash, animated: input.newest }
 }
 
 /**
@@ -241,15 +297,19 @@ export function hiveLayout(input: HiveInput): HiveGraph {
       : pair.to === coordinator.id ? 'in' : 'peer'
     const target = byId.get(pair.to)
     const waiting = direction !== 'in' && (target?.posts ?? 0) === 0
+    const newest = newestSeq !== null && pair.newestSeq === newestSeq
+    const style = edgeStyle({ direction, failed: pair.reason !== null, waiting, count: pair.count, newest })
     edges.push({
       id: `${pair.from}->${pair.to}`,
       from: pair.from,
       to: pair.to,
       direction,
       count: pair.count,
-      width: edgeWidth(pair.count),
+      width: style.width,
+      style,
+      length: geometry.length,
       path: geometry.path,
-      newest: newestSeq !== null && pair.newestSeq === newestSeq,
+      newest,
       seq: pair.newestSeq,
       failed: pair.reason !== null,
       reason: pair.reason,
@@ -367,6 +427,8 @@ interface Curve {
   readonly path: string
   readonly labelX: number
   readonly labelY: number
+  /** Length of the chord the curve spans, used by the draw-in animation. */
+  readonly length: number
 }
 
 /**
@@ -381,7 +443,9 @@ function curveBetween(from: HiveNode, to: HiveNode, side: number): Curve {
   const dy = to.y - from.y
   const length = Math.hypot(dx, dy)
   /* istanbul ignore next -- two distinct nodes are never at the same point */
-  if (length === 0) return { path: `M ${String(from.x)} ${String(from.y)}`, labelX: from.x, labelY: from.y }
+  if (length === 0) {
+    return { path: `M ${String(from.x)} ${String(from.y)}`, labelX: from.x, labelY: from.y, length: 0 }
+  }
   const ux = dx / length
   const uy = dy / length
   const startX = from.x + ux * (from.radius + 4)
@@ -396,5 +460,6 @@ function curveBetween(from: HiveNode, to: HiveNode, side: number): Curve {
     // Quadratic midpoint: the point at t = 0.5.
     labelX: (startX + 2 * controlX + endX) / 4,
     labelY: (startY + 2 * controlY + endY) / 4,
+    length: Math.hypot(endX - startX, endY - startY),
   }
 }

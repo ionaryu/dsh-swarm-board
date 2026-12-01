@@ -105,7 +105,7 @@ function activityKeyOf(activity: SnapshotSwarm['coordinator']['activity']): Swar
 
 /** The one-line ticker under the hive. */
 export interface Ticker {
-  readonly kind: 'running' | 'posted' | 'idle'
+  readonly kind: 'running' | 'posted' | 'notice' | 'idle'
   readonly text: string
   /** Event time of the line, or null for the idle line. */
   readonly at: number | null
@@ -144,6 +144,12 @@ export function tickerLine(swarm: SnapshotSwarm, now: number, t: SwarmTranslate)
       at: newest.time,
     }
   }
+  // A notice names who and what on its own ("@alpha joined as worker"), and it
+  // is activity: leaving it out made the ticker deny the header's post count.
+  const notice = newestNotice(swarm.posts)
+  if (notice !== undefined) {
+    return { kind: 'notice', text: clipLine(notice.text, 96), at: notice.time }
+  }
   return { kind: 'idle', text: t('tickerIdle'), at: null }
 }
 
@@ -156,6 +162,19 @@ function newestPost(posts: readonly SnapshotPost[]): SnapshotPost | undefined {
   for (let index = posts.length - 1; index >= 0; index -= 1) {
     const post = posts[index]!
     if (post.notice !== true) return post
+  }
+  return undefined
+}
+
+/**
+ * The newest runtime notice.
+ * @param posts - the board's posts, in board order.
+ * @returns the newest notice, or undefined when there is none.
+ */
+function newestNotice(posts: readonly SnapshotPost[]): SnapshotPost | undefined {
+  for (let index = posts.length - 1; index >= 0; index -= 1) {
+    const post = posts[index]!
+    if (post.notice === true) return post
   }
   return undefined
 }

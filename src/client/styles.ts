@@ -29,6 +29,13 @@ const CSS = `
   --sb-gap: 12px;
   --sb-accent: var(--dsw-alias-state-business-primary);
   --sb-muted: var(--dsw-alias-label-tertiary);
+  /* Edge tones are chosen to stay visible on the card: the accent and its
+     partner are saturated, and only the dashed waiting edge is muted. */
+  --sb-edge-accent: var(--dsw-alias-state-business-primary);
+  --sb-edge-back: var(--dsw-alias-state-success-primary);
+  --sb-edge-peer: var(--dsw-alias-label-secondary);
+  --sb-edge-warn: var(--dsw-alias-state-warn-primary);
+  --sb-edge-grey: var(--dsw-alias-label-tertiary);
 }
 .sb-panel *, .sb-panel *::before, .sb-panel *::after { box-sizing: border-box; }
 .sb-head { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
@@ -458,27 +465,33 @@ const CSS = `
   background: var(--dsw-alias-bg-layer-1);
 }
 .sb-hiveEdge {
-  stroke: var(--dsw-alias-border-l2);
+  stroke: var(--sb-edge-accent);
   stroke-linecap: round;
-  /* Every path normalizes its length to 1, so the dash pattern is a fraction of
-     it and the draw-in needs no measured length. */
-  stroke-dasharray: 1;
+  /* A solid edge is the default; only the newest and waiting edges carry a
+     dash, so the graph never reads as bare nodes. */
+  stroke-dasharray: none;
   stroke-dashoffset: 0;
-  opacity: 0.7;
-  transition: opacity 120ms ease;
-  animation: sb-draw 420ms ease-out both;
+  /* The draw-in runs once on mount and leaves no dash behind: the keyframes use
+     the path's own length, and the base state applies again when they end. */
+  animation: sb-draw 380ms ease-out;
 }
-.sb-hiveEdge[data-direction='out'] { stroke: var(--sb-accent); }
-.sb-hiveEdge[data-direction='in'] { stroke: var(--dsw-alias-state-success-primary); }
-.sb-hiveEdge[data-waiting='true'] { stroke-dasharray: 0.05 0.04; opacity: 0.5; }
-.sb-hiveEdge[data-failed='true'] { stroke: var(--dsw-alias-state-warn-primary); }
-.sb-hiveEdge[data-newest='true'] { stroke-dasharray: 0.06 0.04; animation: sb-flow 1.1s linear infinite; }
-.sb-hiveEdge[data-dim='true'] { opacity: 0.12; }
+.sb-hiveEdge[data-tone='back'] { stroke: var(--sb-edge-back); }
+.sb-hiveEdge[data-tone='peer'] { stroke: var(--sb-edge-peer); }
+.sb-hiveEdge[data-tone='warn'] { stroke: var(--sb-edge-warn); }
+.sb-hiveEdge[data-tone='grey'] { stroke: var(--sb-edge-grey); }
+.sb-hiveEdge[data-dash='waiting'] { stroke-dasharray: 4 3; }
+.sb-hiveEdge[data-animated='true'] {
+  stroke-dasharray: 7 4;
+  animation: sb-flow 1.1s linear infinite;
+}
 .sb-hiveEdgeHit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.sb-hiveEdgeGroup { transition: opacity 120ms ease; }
+/* Hover and focus dim on the group, so the contract's own opacity stays. */
+.sb-hiveEdgeGroup[data-dim='true'] { opacity: 0.16; }
 .sb-hiveEdgeGroup:focus-visible { outline: none; }
 .sb-hiveEdgeGroup:focus-visible .sb-hiveEdge {
-  opacity: 1;
   stroke-width: 3;
+  filter: brightness(1.2);
 }
 .sb-hiveSeq {
   fill: var(--dsw-alias-label-secondary);
@@ -569,7 +582,7 @@ const CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .sb-hiveNodeBody { animation: none; }
-  .sb-hiveEdge, .sb-hiveEdgeGroup[data-flash='true'] { animation: none; }
+  .sb-hiveEdge, .sb-hiveEdge[data-animated='true'], .sb-hiveEdgeGroup[data-flash='true'] { animation: none; }
   .sb-hiveNode[data-state='running'] .sb-hiveRing { animation: none; stroke-opacity: 1; }
   .sb-liveDotPulse { animation: none; }
 }
@@ -592,8 +605,17 @@ const CSS = `
   0%, 100% { stroke-opacity: 0.45; }
   50% { stroke-opacity: 1; }
 }
-@keyframes sb-flow { to { stroke-dashoffset: -1; } }
-@keyframes sb-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes sb-flow { to { stroke-dashoffset: -11; } }
+@keyframes sb-draw {
+  from {
+    stroke-dasharray: var(--sb-edge-len) var(--sb-edge-len);
+    stroke-dashoffset: var(--sb-edge-len);
+  }
+  to {
+    stroke-dasharray: var(--sb-edge-len) var(--sb-edge-len);
+    stroke-dashoffset: 0;
+  }
+}
 .sb-button {
   flex: none;
   height: 30px;

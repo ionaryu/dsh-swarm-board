@@ -77,6 +77,25 @@ describe('nodeSubtitle', () => {
     }, EN)).toBe('Said: lexer done')
   })
 
+  it('says "just now" under a minute and keeps the minute form above it', () => {
+    const at = (offset: number) => withCurrent({ kind: 'idle', label: '', snippet: '', at: NOW - offset })
+    const subtitle = (offset: number) => nodeSubtitle({
+      member: at(offset),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, EN)
+    expect(subtitle(59_999)).toBe('Idle just now')
+    expect(subtitle(60_000)).toBe('Idle since 1m')
+    expect(subtitle(0)).toBe('Idle just now')
+    expect(nodeSubtitle({
+      member: at(59_999),
+      coordinator: swarm.coordinator,
+      swarm,
+      now: NOW,
+    }, KO)).toBe('방금까지 대기')
+  })
+
   it('shows idle time, waiting, and a running member with nothing read', () => {
     expect(nodeSubtitle({
       member: withCurrent({ kind: 'idle', label: '', snippet: '', at: NOW - 120_000 }),
@@ -163,6 +182,39 @@ describe('tickerLine', () => {
     expect(line.kind).toBe('posted')
     // The notice is not a post, so the newest real one wins.
     expect(line.text).toBe('@scout posted #4 · 4s')
+  })
+
+  it('shows the newest notice when no real post exists, and prefers a real post', () => {
+    const noticesOnly = swarmView({
+      members: [memberView({ name: 'alpha', state: 'waiting' })],
+      posts: [
+        postView({ seq: 1, from: 'swarm', to: [], notice: true, text: '@alpha joined as worker', time: NOW - 3_000 }),
+        postView({ seq: 2, from: 'swarm', to: [], notice: true, text: '@alpha settled (done)', time: NOW - 2_000 }),
+      ],
+    })
+    const notice = tickerLine(noticesOnly, NOW, EN)
+    expect(notice.kind).toBe('notice')
+    expect(notice.text).toBe('@alpha settled (done)')
+    expect(notice.at).toBe(NOW - 2_000)
+
+    // A real post outranks a notice, and a running tool outranks both.
+    const withPost = swarmView({
+      members: [memberView({ name: 'alpha', state: 'waiting' })],
+      posts: [
+        postView({ seq: 1, from: 'swarm', to: [], notice: true, text: '@alpha joined as worker', time: NOW - 9_000 }),
+        postView({ seq: 2, from: 'lead', to: ['alpha'], text: 'go', time: NOW - 5_000 }),
+      ],
+    })
+    expect(tickerLine(withPost, NOW, EN).kind).toBe('posted')
+    const withRunning = swarmView({
+      members: [memberView({
+        name: 'alpha',
+        state: 'running',
+        current: { kind: 'tool', label: 'swarm_read', snippet: '', at: NOW - 1_000 },
+      })],
+      posts: [postView({ seq: 2, from: 'lead', to: ['alpha'], time: NOW - 5_000 })],
+    })
+    expect(tickerLine(withRunning, NOW, EN).kind).toBe('running')
   })
 
   it('falls back to idle when nothing happened', () => {
