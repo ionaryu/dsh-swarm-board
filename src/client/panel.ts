@@ -18,7 +18,7 @@
 
 import { createElement as h, useEffect, useMemo, useState, type ReactElement } from 'react'
 import type { SnapshotSwarm } from '../snapshot-types.ts'
-import { fetchSnapshot } from './api.ts'
+import { fetchSnapshot, postStop } from './api.ts'
 import type { UseSessions } from './context.ts'
 import { chipLabelKey, statusChip, titleOf } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
@@ -68,6 +68,11 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const [failuresOnly, setFailuresOnly] = useState(false)
   const [memberQuery, setMemberQuery] = useState('')
   const [reveal, setReveal] = useState(0)
+  // The stop action is a small state machine so the two-step confirm, the
+  // in-flight lock and the inline failure never depend on a native dialog.
+  const [stop, setStop] = useState<StopState>({ kind: 'idle' })
+  /** One line under the header after this panel stopped the swarm itself. */
+  const [stoppedLine, setStoppedLine] = useState(false)
 
   useEffect(() => {
     // No conversation to ask about yet: wait for the shell to name one rather
@@ -87,6 +92,26 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   }, [scoped, attempt])
 
   const retry = (): void => { setAttempt(count => count + 1) }
+  const confirmStop = (): void => {
+    if (scoped === undefined) return
+    setStop({ kind: 'sending' })
+    const controller = new AbortController()
+    void postStop({ sessionId: scoped, signal: controller.signal }).then((outcome) => {
+      if (outcome.kind === 'ok') {
+        // The fresh snapshot replaces the polled one without waiting a tick.
+        setState({ kind: 'ok', value: outcome.value.snapshot })
+        setStoppedLine(outcome.value.stopped)
+        setStop({ kind: 'idle' })
+        return
+      }
+      if (outcome.kind === 'auth') {
+        setState({ kind: 'auth' })
+        setStop({ kind: 'idle' })
+        return
+      }
+      setStop({ kind: 'failed', message: outcome.message })
+    })
+  }
   const body = state.kind === 'ok' ? state.value : state.kind === 'error' ? state.last : undefined
   const nodes: unknown[] = []
   if (state.kind === 'error' && body !== undefined) {
@@ -107,7 +132,15 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
       select: (name: string) => { setSelected(previous => (previous === name ? null : name)) },
     }
     nodes.push(
-      header(swarm, t),
+      header(swarm, t, stop, {
+        ask: () => { setStop({ kind: 'confirm' }) },
+        cancel: () => { setStop({ kind: 'idle' }) },
+        confirm: confirmStop,
+      }),
+      stoppedLine ? h('p', { className: 'sb-note', key: 'stopped' }, t('stoppedLine')) : null,
+      stop.kind === 'failed'
+        ? h('p', { className: 'sb-stopError', key: 'stop-error' }, t('stopFailed', { reason: stop.message }))
+        : null,
       tabs(swarm, tab, setTab, t),
       body.trim === null
         ? null
@@ -168,22 +201,75 @@ function view(swarm: SnapshotSwarm, tab: PanelTab, chrome: Chrome, state: ViewSt
   }
 }
 
-/** Title on the left, the live chip on the right. */
-function header(swarm: SnapshotSwarm, t: SwarmTranslate): ReactElement {
+/** Where the stop action is in its two-step confirm. */
+type StopState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'confirm' }
+  | { readonly kind: 'sending' }
+  | { readonly kind: 'failed'; readonly message: string }
+
+/** What the stop control asks of the panel. */
+interface StopActions {
+  readonly ask: () => void
+  readonly cancel: () => void
+  readonly confirm: () => void
+}
+
+/** Title on the left; the state chip and the stop action on the right. */
+function header(
+  swarm: SnapshotSwarm,
+  t: SwarmTranslate,
+  stop: StopState,
+  actions: StopActions,
+): ReactElement {
   const chip = statusChip(swarm)
   const label = t(chipLabelKey(chip))
   const title = titleOf(swarm, t)
   return h('header', { className: 'sb-head', key: 'head' },
     h('h1', { className: 'sb-title', title }, title),
-    h('span', {
-      className: 'sb-liveChip',
-      'data-state': chip,
-      title: label,
-    },
-    h('span', { className: 'sb-liveDot', 'data-state': chip, 'aria-hidden': 'true' }),
-    label,
+    h('div', { className: 'sb-headActions' },
+      h('span', {
+        className: 'sb-liveChip',
+        'data-state': chip,
+        title: label,
+      },
+      h('span', { className: 'sb-liveDot', 'data-state': chip, 'aria-hidden': 'true' }),
+      label,
+      ),
+      // A stopped swarm has nothing left to stop, so the action disappears
+      // instead of turning into a disabled control.
+      swarm.status === 'closed' ? null : stopControl(stop, actions, t),
     ),
   )
+}
+
+/** The stop button, its inline confirm, its in-flight lock and its retry. */
+function stopControl(stop: StopState, actions: StopActions, t: SwarmTranslate): ReactElement {
+  if (stop.kind === 'confirm') {
+    return h('span', { className: 'sb-stopConfirm' },
+      h('span', { className: 'sb-stopAsk' }, t('stopAsk')),
+      h('button', {
+        className: 'sb-stopButton',
+        type: 'button',
+        'data-tone': 'danger',
+        onClick: actions.confirm,
+      }, t('stop')),
+      h('button', {
+        className: 'sb-stopButton',
+        type: 'button',
+        onClick: actions.cancel,
+      }, t('stopCancel')),
+    )
+  }
+  const sending = stop.kind === 'sending'
+  return h('button', {
+    className: 'sb-stopButton',
+    type: 'button',
+    disabled: sending,
+    'aria-busy': sending ? 'true' : 'false',
+    'data-tone': 'quiet',
+    onClick: sending ? undefined : actions.ask,
+  }, sending ? t('stopping') : t('stop'))
 }
 
 /** The tab bar, with a count on the tabs that have one. */

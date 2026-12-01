@@ -16,26 +16,15 @@ import { coordinatorBrief, formatStatus, titleFromTask } from './prompt.ts'
 import {
   clearStoppedRoot,
   errorText,
-  liveMembers,
   logWarn,
-  markStoppedRoot,
   memberActivity,
   providerProblem,
   resolveSwarm,
-  stopMember,
   type SwarmRuntime,
 } from './runtime.ts'
+import { stopSwarm } from './stop.ts'
+import type { StopReport } from './snapshot-types.ts'
 import type { Swarm } from './types.ts'
-
-/** How one `/swarm stop` went. */
-interface StopReport {
-  /** Live members whose removal was attempted. */
-  readonly removed: number
-  /** Members confirmed idle without an activation left to release. */
-  readonly idle: number
-  /** Members whose session could not be confirmed stopped, with the reason. */
-  readonly failures: readonly string[]
-}
 
 /**
  * Build the `/swarm` command.
@@ -62,7 +51,7 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
         const swarm = await resolveSwarm(runtime, agent)
         if (swarm === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
         if (swarm.closed) return { kind: 'success', text: `Swarm "${swarm.title}" is already stopped.` }
-        return { kind: 'success', text: stopText(swarm, await stopSwarm(runtime, swarm, agent)) }
+        return { kind: 'success', text: stopText(swarm, await stopSwarm(runtime, swarm, { kind: 'ancestor', agent })) }
       }
 
       const existing = await resolveSwarm(runtime, agent)
@@ -115,38 +104,6 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       }
     },
   }
-}
-
-/**
- * Stop a swarm: remove every live member, then close it.
- * @param runtime - services, store, and configuration.
- * @param swarm - the swarm to stop.
- * @param coordinator - the agent that owns it.
- * @returns how many removals were attempted and which sessions may still run.
- */
-async function stopSwarm(runtime: SwarmRuntime, swarm: Swarm, coordinator: Agent): Promise<StopReport> {
-  const failures: string[] = []
-  let removed = 0
-  let idle = 0
-  for (const member of liveMembers(swarm)) {
-    const outcome = await stopMember(runtime, swarm, member, coordinator)
-    removed += 1
-    if (outcome.idleWithoutActivation) idle += 1
-    if (!(outcome.interrupted && (outcome.released || outcome.idleWithoutActivation))) {
-      failures.push(`@${outcome.name}: ${outcome.failures.join('; ')}`)
-    }
-  }
-  // Remember the stop so recovery cannot rebuild this swarm in the same process.
-  markStoppedRoot(swarm.coordinatorId)
-  runtime.store.append(swarm, {
-    from: 'swarm',
-    to: [],
-    text: 'stopped by the user',
-    time: runtime.store.now(),
-    notice: true,
-  })
-  runtime.store.close(swarm)
-  return { removed, idle, failures }
 }
 
 /**

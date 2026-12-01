@@ -12,7 +12,7 @@
  * The React stand-in below keeps hook state between renders, so a click handler
  * and the state it writes can be followed exactly as the shell would.
  */
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildClientScript, wrapClientBundle } from '../scripts/bundle.mjs'
 import type { SnapshotBody } from '../src/snapshot-types.ts'
 import type { PanelState } from '../src/client/panel-state.ts'
@@ -251,6 +251,20 @@ const SESSIONS = {
 
 let exportsOfBundle: Record<string, unknown>
 
+/** The browser globals the stop call reads, restored after every test. */
+const originalFetch = globalThis.fetch
+const originalLocation = (globalThis as { location?: unknown }).location
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+  if (originalLocation === undefined) {
+    delete (globalThis as { location?: unknown }).location
+  } else {
+    (globalThis as { location?: unknown }).location = originalLocation
+  }
+  vi.restoreAllMocks()
+})
+
 beforeAll(async () => {
   const script = await buildClientScript()
   exportsOfBundle = loadBundle(wrapClientBundle(script, 'dsh-swarm-board'))
@@ -287,39 +301,54 @@ function mount(body: SnapshotBody) {
     })
   }
   let tree = render()
+  // Re-render on every read: a click handler's setState may have landed since
+  // the last look, exactly as it would in the browser.
+  const current = (): unknown => {
+    tree = render()
+    return tree
+  }
   const mounted = {
     get tree(): unknown {
-      return tree
+      return current()
     },
     /** Click the first element with this class and re-render. */
     click(className: string): void {
-      const target = byClass(tree, className)
+      const target = byClass(current(), className)
       if (target === undefined) throw new Error(`no element with class ${className}`)
       const onClick = target.props['onClick']
       if (typeof onClick !== 'function') throw new Error(`${className} has no click handler`)
       ;(onClick as () => void)()
-      tree = render()
+      current()
     },
     /** Click one tab by its `data-tab` value and re-render. */
     tab(name: string): void {
-      const target = byAttribute(tree, 'data-tab', name)
+      const target = byAttribute(current(), 'data-tab', name)
       if (target === undefined) throw new Error(`no tab ${name}`)
       const onClick = target.props['onClick']
       if (typeof onClick !== 'function') throw new Error(`tab ${name} has no click handler`)
       ;(onClick as () => void)()
-      tree = render()
+      current()
     },
     /** Type into the search field with this placeholder and re-render. */
     search(placeholder: string, value: string): void {
-      const field = byAttribute(tree, 'placeholder', placeholder)
+      const field = byAttribute(current(), 'placeholder', placeholder)
       if (field === undefined) throw new Error(`no search field ${placeholder}`)
       const onInput = field.props['onInput']
       if (typeof onInput !== 'function') throw new Error('the search field has no input handler')
       ;(onInput as (event: unknown) => void)({ currentTarget: { value } })
-      tree = render()
+      current()
+    },
+    /** Click the first element whose `prop` equals `value`, and re-render. */
+    clickProp(prop: string, value: string): void {
+      const target = byAttribute(current(), prop, value)
+      if (target === undefined) throw new Error(`no element with ${prop}=${value}`)
+      const onClick = target.props['onClick']
+      if (typeof onClick !== 'function') throw new Error(`${prop}=${value} has no click handler`)
+      ;(onClick as () => void)()
+      current()
     },
     text(): string {
-      return textOf(tree).replace(/\s+/g, ' ')
+      return textOf(current()).replace(/\s+/g, ' ')
     },
   }
   return mounted
@@ -580,5 +609,129 @@ describe('the built browser half', () => {
     expect(chips).toHaveLength(0)
     // The Live control here is the slider's button.
     expect(textOf(byClass(graph, 'sb-liveButton'))).toBe('Live')
+  })
+
+  /** A stopped snapshot as the stop route returns it. */
+  function stoppedBody(): SnapshotBody {
+    return {
+      ...BODY,
+      viewer: { sessionId: 'coordinator', role: 'coordinator' },
+      swarm: {
+        ...BODY.swarm!,
+        status: 'closed',
+        members: [],
+        running: ['parser'],
+        counts: {
+          members: { total: 0, running: 0, waiting: 0, killed: 0, unknown: 0 },
+          posts: 3,
+          dropped: 0,
+          failedDeliveries: 1,
+        },
+        posts: [
+          ...BODY.swarm!.posts,
+          {
+            seq: 3,
+            from: 'swarm',
+            to: [],
+            text: 'stopped by the user',
+            truncated: false,
+            time: 1_699_999_990_000,
+            notice: true,
+            delivery: [],
+          },
+        ],
+        board: { written: 3, heldFirst: 1, heldLast: 3, dropped: 0, limit: 200 },
+      },
+    }
+  }
+
+  /** Install the browser globals the stop call reads, with one canned response. */
+  function stubStop(answer: { status: number; body: unknown }): ReturnType<typeof vi.fn> {
+    ;(globalThis as { location?: unknown }).location = { href: 'http://127.0.0.1:8080/app' }
+    const stub = vi.fn(async () => new Response(JSON.stringify(answer.body), {
+      status: answer.status,
+      headers: { 'content-type': 'application/json' },
+    }))
+    globalThis.fetch = stub as unknown as typeof fetch
+    return stub
+  }
+
+  it('offers no stop action for a stopped swarm', () => {
+    const view = mount(stoppedBody())
+    expect(byClass(view.tree, 'sb-stopButton')).toBeUndefined()
+    // The stopped view reads correctly: the chip, the empty running card, and no
+    // members left.
+    expect(textOf(byClass(view.tree, 'sb-liveChip')).trim()).toBe('Stopped')
+    expect(view.text()).toContain('Nothing is running right now')
+    view.tab('members')
+    expect(view.text()).toContain('Active · 0')
+    expect(view.text()).toContain('Standing by · 0')
+    expect(view.text()).toContain('@lead')
+    expect(view.text()).not.toContain('@parser')
+  })
+
+  it('confirms first, then sends exactly one JSON POST', async () => {
+    const stub = stubStop({
+      status: 200,
+      body: {
+        ok: true,
+        value: { snapshot: stoppedBody(), stopped: true, alreadyStopped: false, report: { removed: 1, idle: 1, failures: [] } },
+      },
+    })
+    const view = mount(BODY)
+    expect(stub).not.toHaveBeenCalled()
+    // The first click only opens the confirm; nothing is sent yet.
+    view.click('sb-stopButton')
+    expect(stub).not.toHaveBeenCalled()
+    expect(view.text()).toContain('Stop this swarm?')
+    expect(byAttribute(view.tree, 'data-tone', 'danger')).toBeDefined()
+
+    view.clickProp('data-tone', 'danger')
+    await vi.waitFor(() => { expect(stub).toHaveBeenCalledTimes(1) })
+    const [url, init] = stub.mock.calls[0] as [URL, RequestInit]
+    expect(String(url)).toBe('http://127.0.0.1:8080/__dsh-swarm-board/stop')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(JSON.stringify({ sessionId: 'coordinator' }))
+    expect((init.headers as Record<string, string>)['content-type']).toBe('application/json')
+    expect(init.credentials).toBe('same-origin')
+
+    // The returned snapshot replaces the polled one, with the stopped line.
+    await vi.waitFor(() => { expect(view.text()).toContain('The swarm was stopped. Its board is kept.') })
+    expect(textOf(byClass(view.tree, 'sb-liveChip')).trim()).toBe('Stopped')
+    expect(byClass(view.tree, 'sb-stopButton')).toBeUndefined()
+    view.tab('board')
+    expect(view.text()).toContain('stopped by the user')
+  })
+
+  it('shows the failure inline and leaves the action usable', async () => {
+    const stub = stubStop({ status: 500, body: { ok: false, error: 'stop failed' } })
+    const view = mount(BODY)
+    view.click('sb-stopButton')
+    view.clickProp('data-tone', 'danger')
+    await vi.waitFor(() => { expect(stub).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => {
+      expect(textOf(byClass(view.tree, 'sb-stopError'))).toContain('Could not stop the swarm: stop failed')
+    })
+    // The swarm is untouched and the action is back — asking again is possible.
+    expect(textOf(byClass(view.tree, 'sb-liveChip')).trim()).toBe('Recovered')
+    const button = byClass(view.tree, 'sb-stopButton')
+    expect(button?.props['disabled']).toBeFalsy()
+    expect(textOf(button)).toBe('Stop')
+  })
+
+  it('refreshes without the stopped line when the swarm was already stopped', async () => {
+    const stub = stubStop({
+      status: 200,
+      body: {
+        ok: true,
+        value: { snapshot: stoppedBody(), stopped: false, alreadyStopped: true, report: null },
+      },
+    })
+    const view = mount(BODY)
+    view.click('sb-stopButton')
+    view.clickProp('data-tone', 'danger')
+    await vi.waitFor(() => { expect(stub).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => { expect(textOf(byClass(view.tree, 'sb-liveChip')).trim()).toBe('Stopped') })
+    expect(view.text()).not.toContain('The swarm was stopped. Its board is kept.')
   })
 })

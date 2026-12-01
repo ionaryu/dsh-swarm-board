@@ -3,7 +3,7 @@
  * @module dsh-swarm-board/client/api
  */
 
-import type { SnapshotBody } from '../snapshot-types.ts'
+import type { SnapshotBody, StopBody } from '../snapshot-types.ts'
 
 /** One poll outcome: a body, silence after cancellation, or a reason the panel can word. */
 export type SnapshotOutcome =
@@ -14,6 +14,9 @@ export type SnapshotOutcome =
 
 /** Absolute path of the route, which the host serves at the origin root. */
 export const SNAPSHOT_PATH = '/__dsh-swarm-board/snapshot'
+
+/** Absolute path of the stop endpoint. */
+export const STOP_PATH = '/__dsh-swarm-board/stop'
 
 /** Bounds the panel asks for; the host validates and defaults them. */
 const POSTS = '50'
@@ -55,6 +58,48 @@ export async function fetchSnapshot(input: {
   if (response.status === 401 || response.status === 403 || response.status === 503) return { kind: 'auth' }
   const envelope = await response.json().catch(() => null) as
     | { ok?: unknown; value?: SnapshotBody; error?: unknown }
+    | null
+  if (!response.ok || envelope?.ok !== true || envelope.value === undefined) {
+    const detail = typeof envelope?.error === 'string' ? envelope.error : `HTTP ${String(response.status)}`
+    return { kind: 'error', message: detail }
+  }
+  return { kind: 'ok', value: envelope.value }
+}
+
+/** One stop outcome: a stopped snapshot, silence, a refused credential, or a reason. */
+export type StopOutcome =
+  | { readonly kind: 'ok'; readonly value: StopBody }
+  | { readonly kind: 'auth' }
+  | { readonly kind: 'error'; readonly message: string }
+
+/**
+ * Stop the swarm of one conversation.
+ *
+ * Same origin and the browser's signed-in cookie, exactly like the read, plus a
+ * JSON body: the host refuses anything without a same-origin signal, so this
+ * call is the one shape the route accepts.
+ * @param input - target conversation and cancellation.
+ * @returns the stopped snapshot or a classified failure.
+ */
+export async function postStop(input: {
+  readonly sessionId: string
+  readonly signal: AbortSignal
+}): Promise<StopOutcome> {
+  let response: Response
+  try {
+    response = await fetch(new URL(STOP_PATH, location.href), {
+      method: 'POST',
+      signal: input.signal,
+      credentials: 'same-origin',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: input.sessionId }),
+    })
+  } catch {
+    return { kind: 'error', message: 'network' }
+  }
+  if (response.status === 401 || response.status === 403 || response.status === 503) return { kind: 'auth' }
+  const envelope = await response.json().catch(() => null) as
+    | { ok?: unknown; value?: StopBody; error?: unknown }
     | null
   if (!response.ok || envelope?.ok !== true || envelope.value === undefined) {
     const detail = typeof envelope?.error === 'string' ? envelope.error : `HTTP ${String(response.status)}`

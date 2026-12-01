@@ -94,6 +94,19 @@ export interface SnapshotQueryError {
 }
 
 /**
+ * Why one conversation id is unusable, or undefined when it is fine.
+ * @param sessionId - the id to check.
+ * @returns the 400 message, or undefined.
+ */
+export function sessionIdProblem(sessionId: string): string | undefined {
+  if (sessionId === '') return 'sessionId is required'
+  if (sessionId.length > 200 || /\s/.test(sessionId)) {
+    return 'sessionId must be 1-200 characters without whitespace'
+  }
+  return undefined
+}
+
+/**
  * Read one request's parameters.
  * @param url - the request URL.
  * @returns the query, or the message the route answers 400 with.
@@ -102,10 +115,8 @@ export function parseSnapshotQuery(url: URL): SnapshotQuery | SnapshotQueryError
   const sessionId = url.searchParams.get('sessionId') ?? ''
   // No default and no enumeration: the panel always names one conversation, and
   // this route never lists what else this process holds.
-  if (sessionId === '') return { error: 'sessionId is required' }
-  if (sessionId.length > 200 || /\s/.test(sessionId)) {
-    return { error: 'sessionId must be 1-200 characters without whitespace' }
-  }
+  const problem = sessionIdProblem(sessionId)
+  if (problem !== undefined) return { error: problem }
   const posts = integerParam(url, 'posts', DEFAULT_POSTS, 0, 200)
   if ('error' in posts) return posts
   const text = integerParam(url, 'text', DEFAULT_TEXT_CHARS, 80, 4000)
@@ -330,7 +341,10 @@ export function buildSwarmView(
   // Counted over the board this body reports, not over the included window, so a
   // bounded or trimmed post list cannot make a member look idle.
   const stats = postStatsOf(source)
-  const members = [...swarm.members.values()]
+  // A stopped swarm has no team left: every member was removed when it closed,
+  // so the panel reads as a finished run rather than a roster of the removed.
+  const listed = swarm.closed ? [] : [...swarm.members.values()]
+  const members = listed
     .map(member => memberView(member, report, options.briefChars, facts, stats.get(member.name) ?? EMPTY_POST_STATS))
   return {
     title: swarm.title,

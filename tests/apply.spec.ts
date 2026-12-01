@@ -116,10 +116,16 @@ describe('apply', () => {
     ])
     expect(wiring.injected).toEqual([['commands'], ['webServer']])
     expect(wiring.commands.map(command => command.name)).toEqual(['swarm'])
-    expect(wiring.routes).toHaveLength(1)
+    // The read resource and the exact stop handler, both credentialed.
+    expect(wiring.routes).toHaveLength(2)
     expect(wiring.routes[0]).toMatchObject({
       kind: 'prefix',
       path: '/__dsh-swarm-board',
+      auth: 'required',
+    })
+    expect(wiring.routes[1]).toMatchObject({
+      kind: 'exact',
+      path: '/__dsh-swarm-board/stop',
       auth: 'required',
     })
   })
@@ -148,7 +154,7 @@ describe('apply', () => {
     apply(ctx)
     expect(wiring.tools).toHaveLength(5)
     expect(wiring.commands).toHaveLength(0)
-    expect(wiring.routes).toHaveLength(1)
+    expect(wiring.routes).toHaveLength(2)
   })
 
   it('keeps the tools and the command when no web server is composed', () => {

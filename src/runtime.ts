@@ -371,6 +371,18 @@ export interface StopOutcome {
 }
 
 /**
+ * Who authorized one member stop.
+ *
+ * `ancestor` is the exact live agent from the target's creation ancestry, which
+ * is what a tool call and `/swarm stop` hold. `user` is the host's own trusted
+ * user operation, which is what the panel's stop route holds: the request was
+ * admitted by the host's credential policy and carries no Agent at all.
+ */
+export type StopAuthority =
+  | { readonly kind: 'ancestor'; readonly agent: Agent }
+  | { readonly kind: 'user' }
+
+/**
  * Remove one member: mark it killed, index its session out, then stop its work.
  *
  * The return values are not proof of anything: `interrupt` is a fire-and-return
@@ -380,14 +392,14 @@ export interface StopOutcome {
  * @param runtime - services, store, and configuration.
  * @param swarm - the owning swarm.
  * @param member - the member to remove.
- * @param coordinator - the exact live agent whose ancestry authorizes the stop.
+ * @param authority - who authorized the stop.
  * @returns what each step reported.
  */
 export async function stopMember(
   runtime: SwarmRuntime,
   swarm: Swarm,
   member: SwarmMember,
-  coordinator: Agent,
+  authority: StopAuthority,
 ): Promise<StopOutcome> {
   const was = await activityOf(runtime, swarm, member.sessionId)
   // Remove it from the swarm first so a tool call from that session cannot slip in.
@@ -396,7 +408,7 @@ export async function stopMember(
   const failures: string[] = []
   let interrupted = false
   try {
-    runtime.ctx.subagents.interrupt(asSessionId(member.sessionId), { kind: 'ancestor', agent: coordinator })
+    runtime.ctx.subagents.interrupt(asSessionId(member.sessionId), authority)
     interrupted = true
   } catch (error) {
     failures.push(`interrupt failed: ${short(errorText(error))}`)

@@ -377,7 +377,7 @@ function removeTool(runtime: SwarmRuntime): ToolDefinition {
         return `@${name} was already removed. Its name stays taken in the subagent catalog; use a different name for replacement work.`
       }
 
-      const outcome = await stopMember(runtime, swarm, member, agent)
+      const outcome = await stopMember(runtime, swarm, member, { kind: 'ancestor', agent })
       runtime.store.append(swarm, {
         from: 'swarm',
         to: [],

@@ -27,6 +27,34 @@ const CSS = `
 }
 .sb-panel *, .sb-panel *::before, .sb-panel *::after { box-sizing: border-box; }
 .sb-head { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.sb-headActions { display: flex; align-items: center; gap: 8px; flex: none; }
+.sb-stopConfirm { display: inline-flex; align-items: center; gap: 6px; }
+.sb-stopAsk { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.sb-stopButton {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sb-stopButton:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.sb-stopButton[data-tone='danger'] {
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary);
+}
+.sb-stopButton:disabled { cursor: default; opacity: 0.6; }
+.sb-stopButton:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.sb-stopError {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-state-warn-label);
+  word-break: break-word;
+}
 .sb-title {
   margin: 0;
   min-width: 0;

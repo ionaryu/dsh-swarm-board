@@ -193,6 +193,28 @@ export interface SnapshotTrim {
   readonly briefChars: number
 }
 
+/** What one stop of a swarm actually did. */
+export interface StopReport {
+  /** Live members whose removal was attempted. */
+  readonly removed: number
+  /** Members confirmed idle without an activation left to release. */
+  readonly idle: number
+  /** Members whose session could not be confirmed stopped, with the reason. */
+  readonly failures: readonly string[]
+}
+
+/** One answer of `POST /__dsh-swarm-board/stop`. */
+export interface StopBody {
+  /** The swarm as it reads after the call. */
+  readonly snapshot: SnapshotBody
+  /** This call performed the stop. */
+  readonly stopped: boolean
+  /** The swarm was already stopped, so nothing was removed. */
+  readonly alreadyStopped: boolean
+  /** What the stop removed; present only when `stopped` is true. */
+  readonly report: StopReport | null
+}
+
 /** One answer of `GET /__dsh-swarm-board/snapshot`. */
 export interface SnapshotBody {
   readonly v: 1
