@@ -39,6 +39,7 @@ import {
   titleOf,
 } from './format.ts'
 import { graphLayout, spanLabel } from './graph.ts'
+import { HIVE_HEIGHT, HIVE_WIDTH, hiveLayout, type HiveEdge, type HiveNode } from './hive.ts'
 import type { SwarmTranslate } from './locales.ts'
 
 /** Everything one view needs beyond the payload. */
@@ -50,6 +51,8 @@ export interface Chrome {
   readonly selected: string | null
   /** Pick a member. */
   readonly select: (name: string) => void
+  /** Reveal a participant's own session, when the shell offers navigation. */
+  readonly openSession?: (sessionId: string) => void
 }
 
 /** Local state the Board tab owns. */
@@ -71,7 +74,16 @@ export interface GraphState {
   /** How many of the plotted posts the timeline reveals. */
   readonly reveal: number
   readonly setReveal: (reveal: number) => void
+  /** Which body the tab shows: the hive or the lane timeline. */
+  readonly mode: GraphMode
+  readonly setMode: (mode: GraphMode) => void
+  /** The node or edge the pointer or keyboard focus is on, by id. */
+  readonly hovered: string | null
+  readonly setHovered: (id: string | null) => void
 }
+
+/** The two Graph bodies. */
+export type GraphMode = 'hive' | 'timeline'
 
 /** The name every board participant goes by for the coordinator. */
 const COORDINATOR = 'lead'
@@ -446,8 +458,233 @@ const PLOT_HEIGHT = 220
 /** Left gutter reserved for lane labels. */
 const PLOT_GUTTER = 96
 
-/** The Graph tab. */
+/** The Graph tab: one header with the board's totals and the body switch. */
 export function graphView(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): ReactElement {
+  const { t } = chrome
+  const span = boardSpan(swarm.posts)
+  const modes: Array<{ mode: GraphMode; label: string }> = [
+    { mode: 'hive', label: t('hiveMode') },
+    { mode: 'timeline', label: t('timelineMode') },
+  ]
+  return h('div', { className: 'sb-view sb-graphView', 'data-mode': state.mode },
+    h('div', { className: 'sb-graphHead' },
+      h('p', { className: 'sb-graphSummary' }, t('graphSummary', {
+        posts: swarm.posts.length,
+        span: spanLabel(span),
+      })),
+      h('div', { className: 'sb-modes', role: 'group', 'aria-label': t('graphMode') },
+        ...modes.map(entry => h('button', {
+          className: 'sb-mode',
+          key: entry.mode,
+          type: 'button',
+          'data-mode': entry.mode,
+          'data-active': state.mode === entry.mode ? 'true' : undefined,
+          'aria-pressed': state.mode === entry.mode,
+          onClick: () => { state.setMode(entry.mode) },
+        }, entry.label)),
+      ),
+    ),
+    // A rebuilt board holds only the coordinator's posts, which is exactly what
+    // the graph is missing, so it says so where the drawing starts.
+    swarm.boardFromSession ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress')) : null,
+    state.mode === 'hive'
+      ? hiveBody(swarm, chrome, state)
+      : timelineBody(swarm, chrome, state),
+  )
+}
+
+/** How long the board's posts span, in milliseconds. */
+function boardSpan(posts: readonly SnapshotPost[]): number {
+  if (posts.length < 2) return 0
+  return Math.max(0, posts[posts.length - 1]!.time - posts[0]!.time)
+}
+
+/** The hive body: the node-link drawing, its legend and the selection card. */
+function hiveBody(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): ReactElement {
+  const { t } = chrome
+  const graph = hiveLayout({
+    coordinator: swarm.coordinator,
+    members: swarm.members,
+    posts: swarm.posts,
+  })
+  const selected = chrome.selected === null
+    ? undefined
+    : graph.nodes.find(node => node.kind === 'member' && node.id === chrome.selected)?.member ?? undefined
+  const dimmed = (edge: HiveEdge): boolean => {
+    if (state.hovered === null) return false
+    if (state.hovered === edge.id) return false
+    return state.hovered !== edge.from && state.hovered !== edge.to
+  }
+  const legend: Array<{ key: string; text: string; kind: string }> = [
+    { key: 'posted', text: t('graphLegendDone'), kind: 'done' },
+    { key: 'failed', text: t('graphLegendFailed'), kind: 'failed' },
+    { key: 'waiting', text: t('graphLegendWaiting'), kind: 'waiting' },
+  ]
+  return h('div', { className: 'sb-hiveBody' },
+    graph.members === 0
+      ? h('p', { className: 'sb-note' }, t('hiveEmptyMembers'))
+      : null,
+    swarm.posts.length === 0
+      ? h('p', { className: 'sb-note' }, t('hiveEmptyPosts'))
+      : null,
+    h('svg', {
+      className: 'sb-hive',
+      viewBox: `0 0 ${String(HIVE_WIDTH)} ${String(HIVE_HEIGHT)}`,
+      role: 'group',
+      'aria-label': t('hiveLabel'),
+      preserveAspectRatio: 'xMidYMid meet',
+    },
+    ...graph.edges.map(edge => hiveEdge(edge, dimmed(edge), state)),
+    ...graph.nodes.map(node => hiveNode(node, chrome, state, selected?.name)),
+    ),
+    h('ul', { className: 'sb-legend' }, ...legend.map(entry => h('li', {
+      className: 'sb-legendItem',
+      key: entry.key,
+      'data-kind': entry.kind,
+    },
+    h('span', { className: 'sb-legendSwatch', 'data-kind': entry.kind, 'aria-hidden': 'true' }),
+    entry.text,
+    ))),
+    selected === undefined ? null : selectionCard(selected, chrome),
+  )
+}
+
+/** One aggregated edge, with its hit area, tooltip and newest-post label. */
+function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState): ReactElement {
+  return h('g', {
+    key: `edge-${edge.id}`,
+    className: 'sb-hiveEdgeGroup',
+    'data-edge': edge.id,
+    tabIndex: 0,
+    role: 'img',
+    'aria-label': edgeAria(edge),
+    onMouseEnter: () => { state.setHovered(edge.id) },
+    onMouseLeave: () => { state.setHovered(null) },
+    onFocus: () => { state.setHovered(edge.id) },
+    onBlur: () => { state.setHovered(null) },
+  },
+  h('path', { className: 'sb-hiveEdgeHit', d: edge.path }),
+  h('path', {
+    className: 'sb-hiveEdge',
+    'data-direction': edge.direction,
+    'data-failed': edge.failed ? 'true' : undefined,
+    'data-waiting': edge.waiting ? 'true' : undefined,
+    'data-newest': edge.newest ? 'true' : undefined,
+    'data-dim': dim ? 'true' : undefined,
+    d: edge.path,
+    'stroke-width': edge.width,
+    fill: 'none',
+  }, edge.reason === null ? null : h('title', null, edge.reason)),
+  edge.newest
+    ? h('text', {
+      className: 'sb-hiveSeq',
+      x: edge.labelX,
+      y: edge.labelY,
+      'text-anchor': 'middle',
+      'dominant-baseline': 'middle',
+    }, `#${String(edge.seq ?? '')}`)
+    : null,
+  )
+}
+
+/** Accessible name of one edge: who posted to whom, and how often. */
+function edgeAria(edge: HiveEdge): string {
+  return `@${edge.from} -> @${edge.to}: ${String(edge.count)}`
+}
+
+/** One node: its state ring, its avatar, its name and its post count. */
+function hiveNode(
+  node: HiveNode,
+  chrome: Chrome,
+  state: GraphState,
+  selected: string | undefined,
+): ReactElement {
+  const { t } = chrome
+  const member = node.member
+  const posts = t(node.posts === 1 ? 'postsOne' : 'posts', { count: node.posts })
+  const label = member === null
+    ? t('hiveCoordinatorLabel', { name: node.name, posts })
+    : t('hiveNodeLabel', { name: node.name, role: t(memberRoleKey(member.role)), posts })
+  return h('g', {
+    key: `node-${node.id}`,
+    className: 'sb-hiveNode',
+    'data-node': node.id,
+    'data-kind': node.kind,
+    'data-state': node.state,
+    'data-selected': selected === node.id ? 'true' : undefined,
+    transform: `translate(${String(node.x)} ${String(node.y)})`,
+    tabIndex: member === null ? -1 : 0,
+    role: member === null ? 'img' : 'button',
+    'aria-label': label,
+    'aria-pressed': member === null ? undefined : selected === node.id,
+    onMouseEnter: () => { state.setHovered(node.id) },
+    onMouseLeave: () => { state.setHovered(null) },
+    onFocus: () => { state.setHovered(node.id) },
+    onBlur: () => { state.setHovered(null) },
+    onClick: member === null ? undefined : () => { chrome.select(node.id) },
+    onKeyDown: member === null ? undefined : (event: { key?: string, preventDefault?: () => void }) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault?.()
+      chrome.select(node.id)
+    },
+  },
+  h('circle', { className: 'sb-hiveRing', r: node.radius + 5 }),
+  h('circle', { className: 'sb-hiveDisc', r: node.radius }),
+  h('g', {
+    className: 'sb-hiveAvatar',
+    transform: `translate(${String(-node.avatarSize / 2)} ${String(-node.avatarSize / 2)})`,
+  }, avatar(node.name, { size: node.avatarSize, large: node.kind === 'coordinator' })),
+  h('text', {
+    className: 'sb-hiveName',
+    y: node.radius + 16,
+    'text-anchor': 'middle',
+  }, `@${node.name}`),
+  node.posts === 0
+    ? null
+    : h('g', {
+      className: 'sb-hiveBadge',
+      transform: `translate(${String(node.radius * 0.74)} ${String(-node.radius * 0.74)})`,
+    },
+    h('circle', { r: 9 }),
+    h('text', { y: 3.5, 'text-anchor': 'middle' }, String(node.posts)),
+    ),
+  )
+}
+
+/** The card under the hive for the member the user picked. */
+function selectionCard(member: SnapshotMember, chrome: Chrome): ReactElement {
+  const { t } = chrome
+  return h('div', { className: 'sb-hiveSelection', 'data-member': member.name },
+    h('div', { className: 'sb-hiveSelectionHead' },
+      avatar(member.name, { size: 24 }),
+      h('div', { className: 'sb-hiveSelectionWho' },
+        h('p', { className: 'sb-name' }, `@${member.name}`),
+        h('p', { className: 'sb-role' }, t(memberRoleKey(member.role))),
+      ),
+      h('span', { className: 'sb-state', 'data-state': member.state }, t(memberStateKey(member.state))),
+      h('button', {
+        className: 'sb-iconButton',
+        type: 'button',
+        'aria-label': t('close'),
+        onClick: () => { chrome.select(member.name) },
+      }, '×'),
+    ),
+    h('p', { className: 'sb-note' }, goalText(member, t)),
+    member.posts.lastText === null
+      ? h('p', { className: 'sb-note' }, t('threadNoPost'))
+      : h('p', { className: 'sb-threadNow' }, t('threadNow', { text: member.posts.lastText })),
+    chrome.openSession === undefined
+      ? null
+      : h('button', {
+        className: 'sb-button sb-openSession',
+        type: 'button',
+        onClick: () => { chrome.openSession?.(member.sessionId) },
+      }, t('openSession')),
+  )
+}
+
+/** The lane timeline, unchanged, without a second copy of the tab's header. */
+function timelineBody(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): ReactElement {
   const { t } = chrome
   const lanes = [
     { id: COORDINATOR, label: `@${swarm.coordinator.name}` },
@@ -506,13 +743,7 @@ export function graphView(swarm: SnapshotSwarm, chrome: Chrome, state: GraphStat
     { key: 'newest', text: t('graphLegendNewest'), kind: 'newest' },
     { key: 'waiting', text: t('graphLegendWaiting'), kind: 'waiting' },
   ]
-  return h('div', { className: 'sb-view sb-graphView' },
-    h('div', { className: 'sb-graphHead' },
-      h('p', { className: 'sb-graphSummary' }, t('graphSummary', {
-        posts: swarm.posts.length,
-        span: spanLabel(layout.span),
-      })),
-    ),
+  return h('div', { className: 'sb-timelineBody' },
     h('div', { className: 'sb-graphControls' },
       h('input', {
         className: 'sb-range',

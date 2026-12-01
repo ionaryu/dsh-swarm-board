@@ -1,0 +1,199 @@
+/**
+ * The hive's geometry and edge derivation. Every coordinate and count here is
+ * a function of the payload, so these assertions are exact rather than
+ * approximate: the same swarm must always draw the same graph.
+ */
+import { describe, expect, it } from 'vitest'
+import { memberView, postView, swarmView } from './fixtures.ts'
+import {
+  HIVE_CENTER_X,
+  HIVE_CENTER_Y,
+  HIVE_COORDINATOR_RADIUS,
+  HIVE_NODE_RADIUS,
+  edgeWidth,
+  hiveLayout,
+} from '../src/client/hive.ts'
+
+/** One member that posted `count` times. */
+function member(name: string, count: number, state: 'running' | 'waiting' = 'waiting') {
+  return memberView({
+    name,
+    state,
+    posts: count === 0
+      ? { count: 0, lastAt: null, lastSeq: null, lastText: null }
+      : { count, lastAt: 10, lastSeq: 10, lastText: `${name} posted` },
+  })
+}
+
+/** Lay out a swarm of `names.length` members with the given posts. */
+function layoutOf(names: readonly string[], posts: ReturnType<typeof postView>[] = []) {
+  const swarm = swarmView({ members: names.map(name => member(name, 0)) })
+  return hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
+}
+
+describe('hiveLayout positions', () => {
+  it('places the coordinator at the centre and one member per ring slot', () => {
+    for (let count = 1; count <= 8; count += 1) {
+      const names = Array.from({ length: count }, (_, index) => `m${String(index)}`)
+      const graph = layoutOf(names)
+      const [center, ...members] = graph.nodes
+      expect(center?.kind).toBe('coordinator')
+      expect([center?.x, center?.y]).toEqual([HIVE_CENTER_X, HIVE_CENTER_Y])
+      expect(center?.radius).toBe(HIVE_COORDINATOR_RADIUS)
+      expect(members).toHaveLength(count)
+      expect(graph.members).toBe(count)
+      // Every member sits exactly on the ring.
+      for (const node of members) {
+        const distance = Math.hypot(node.x - HIVE_CENTER_X, node.y - HIVE_CENTER_Y)
+        expect(Math.abs(distance - graph.ring)).toBeLessThan(0.2)
+        expect(node.radius).toBe(HIVE_NODE_RADIUS)
+      }
+      // One member sits directly above the centre, and the angles are equal.
+      expect(members[0]?.x).toBe(HIVE_CENTER_X)
+      expect(members[0]!.y).toBeLessThan(HIVE_CENTER_Y)
+      const angles = members.map(node => Math.atan2(node.y - HIVE_CENTER_Y, node.x - HIVE_CENTER_X))
+      const step = (2 * Math.PI) / count
+      for (let index = 1; index < angles.length; index += 1) {
+        // atan2 wraps at ±π, so the gap is compared modulo a full turn.
+        const delta = angles[index]! - angles[index - 1]!
+        const wrapped = ((delta % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
+        // Coordinates are rounded to a tenth, so the angle is exact to that.
+        expect(Math.abs(wrapped - step)).toBeLessThan(0.002)
+      }
+    }
+  })
+
+  it('grows the ring with the roster and keeps every node inside the viewbox', () => {
+    const one = layoutOf(['solo'])
+    const eight = layoutOf(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+    expect(eight.ring).toBeGreaterThan(one.ring)
+    for (const graph of [one, eight]) {
+      for (const node of graph.nodes) {
+        expect(node.x - node.radius).toBeGreaterThanOrEqual(0)
+        expect(node.x + node.radius).toBeLessThanOrEqual(graph.width)
+        // Room for the name under the node.
+        expect(node.y + node.radius + 16).toBeLessThanOrEqual(graph.height)
+      }
+    }
+  })
+
+  it('is stable for the same input', () => {
+    const first = layoutOf(['parser', 'docs'])
+    const second = layoutOf(['parser', 'docs'])
+    expect(second).toEqual(first)
+  })
+
+  it('draws no node for a removed member', () => {
+    const swarm = swarmView({
+      members: [member('parser', 1), memberView({ name: 'gone', state: 'killed' })],
+    })
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+    expect(graph.nodes.map(node => node.id)).toEqual(['lead', 'parser'])
+    expect(graph.members).toBe(1)
+  })
+})
+
+describe('hiveLayout edges', () => {
+  const swarm = swarmView({
+    members: [member('parser', 3, 'running'), member('docs', 0)],
+  })
+  const posts = [
+    postView({ seq: 1, from: 'lead', to: ['parser', 'docs'] }),
+    postView({ seq: 2, from: 'parser', to: ['lead'] }),
+    postView({ seq: 3, from: 'lead', to: ['parser'], text: 'again' }),
+    postView({ seq: 4, from: 'lead', to: ['docs'], text: 'nudge' }),
+    postView({ seq: 5, from: 'lead', to: ['docs'], text: 'nudge 2' }),
+    postView({ seq: 6, from: 'swarm', to: [], notice: true, text: 'a notice' }),
+  ]
+  const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts })
+
+  it('aggregates one edge per ordered pair, multi-recipient posts included', () => {
+    expect(graph.edges.map(edge => [edge.from, edge.to, edge.count])).toEqual([
+      ['lead', 'parser', 2],
+      ['lead', 'docs', 3],
+      ['parser', 'lead', 1],
+    ])
+  })
+
+  it('classifies direction and weights the stroke in three steps', () => {
+    const out = graph.edges.find(edge => edge.id === 'lead->parser')
+    const inbound = graph.edges.find(edge => edge.id === 'parser->lead')
+    expect(out?.direction).toBe('out')
+    expect(inbound?.direction).toBe('in')
+    expect(out?.width).toBe(edgeWidth(2))
+    expect(graph.edges.find(edge => edge.id === 'lead->docs')?.width).toBe(edgeWidth(3))
+    expect(edgeWidth(1)).toBeLessThan(edgeWidth(2))
+    expect(edgeWidth(2)).toBeLessThan(edgeWidth(4))
+  })
+
+  it('draws an edge to a member that never posted as waiting', () => {
+    expect(graph.edges.find(edge => edge.id === 'lead->docs')?.waiting).toBe(true)
+    expect(graph.edges.find(edge => edge.id === 'lead->parser')?.waiting).toBe(false)
+    // A member that never posted has no outbound edge at all.
+    expect(graph.edges.some(edge => edge.from === 'docs')).toBe(false)
+  })
+
+  it('highlights the newest post and labels it with its sequence', () => {
+    const newest = graph.edges.filter(edge => edge.newest)
+    expect(newest.map(edge => [edge.id, edge.seq])).toEqual([['lead->docs', 5]])
+    expect(graph.newestSeq).toBe(5)
+    for (const edge of graph.edges) {
+      expect(edge.labelX).toBeGreaterThan(0)
+      expect(edge.labelY).toBeGreaterThan(0)
+    }
+  })
+
+  it('marks a failed delivery with its reason, and a later success keeps it', () => {
+    const failed = hiveLayout({
+      coordinator: swarm.coordinator,
+      members: swarm.members,
+      posts: [
+        postView({
+          seq: 1,
+          from: 'lead',
+          to: ['parser'],
+          delivery: [{ name: 'parser', outcome: 'failed', code: 'NOT_CONTINUABLE', reason: 'no follow-up' }],
+        }),
+        postView({ seq: 2, from: 'lead', to: ['parser'], text: 'retry' }),
+      ],
+    })
+    const edge = failed.edges.find(candidate => candidate.id === 'lead->parser')
+    expect(edge?.failed).toBe(true)
+    expect(edge?.reason).toBe('NOT_CONTINUABLE: no follow-up')
+    expect(edge?.count).toBe(2)
+  })
+
+  it('skips notices, unknown senders and unknown recipients', () => {
+    const withNoise = hiveLayout({
+      coordinator: swarm.coordinator,
+      members: swarm.members,
+      posts: [
+        postView({ seq: 1, from: 'swarm', to: ['parser'], notice: true }),
+        postView({ seq: 2, from: 'ghost', to: ['parser'] }),
+        postView({ seq: 3, from: 'lead', to: ['nobody'] }),
+        postView({ seq: 4, from: 'lead', to: ['lead'] }),
+      ],
+    })
+    expect(withNoise.edges).toEqual([])
+    expect(withNoise.newestSeq).toBe(4)
+  })
+})
+
+describe('hiveLayout empty states', () => {
+  it('draws the coordinator alone when no member joined', () => {
+    const swarm = swarmView({ members: [] })
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+    expect(graph.nodes.map(node => node.kind)).toEqual(['coordinator'])
+    expect(graph.members).toBe(0)
+    expect(graph.edges).toEqual([])
+    expect(graph.newestSeq).toBeNull()
+    expect(graph.span).toBe(0)
+  })
+
+  it('draws nodes but no edges on an empty board', () => {
+    const swarm = swarmView({ members: [member('parser', 0)] })
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [] })
+    expect(graph.nodes).toHaveLength(2)
+    expect(graph.edges).toEqual([])
+  })
+})

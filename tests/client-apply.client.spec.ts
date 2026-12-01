@@ -123,12 +123,15 @@ describe('apply', () => {
     expect(effects.length).toBe(2)
   })
 
-  it('injects nothing but the translator: the panel navigates nowhere', () => {
+  it('injects the translator and a lazy session opener', () => {
     const { ctx, entries } = fakeContext()
     apply(ctx)
-    // The panel shows one conversation and offers no way to list or open
-    // another, so it has no navigator to be given.
-    expect(Object.keys(entries[1]?.options.inject?.() ?? {})).toEqual(['translate'])
+    const injected = entries[1]?.options.inject?.() ?? {}
+    expect(Object.keys(injected)).toEqual(['translate', 'openSession'])
+    // The opener resolves the shell's navigation service when it runs, so a
+    // shell that provides none leaves the click a no-op instead of breaking.
+    expect(typeof (injected as { openSession?: unknown }).openSession).toBe('function')
+    expect(() => (injected as { openSession: (id: string) => void }).openSession('child-1')).not.toThrow()
   })
 
   it('falls back to English without a locale service', () => {

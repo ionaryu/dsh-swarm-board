@@ -59,6 +59,14 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
-    inject: (): SwarmPanelInjected => ({ translate: t }),
+    inject: (): SwarmPanelInjected => ({
+      translate: t,
+      // Resolved when the action runs, not when the panel registers: the shell
+      // provides its navigation service on its own schedule.
+      openSession: (sessionId: string) => {
+        const workspace = ctx.get('uiWorkspace') as { openSession?: (id: string) => void } | undefined
+        workspace?.openSession?.(sessionId)
+      },
+    }),
   }, SwarmPanel))
 }

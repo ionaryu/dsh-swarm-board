@@ -25,7 +25,15 @@ import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
 import { startPolling } from './poll.ts'
 import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts'
-import { boardView, footView, graphView, membersView, overviewView, type Chrome } from './views.ts'
+import {
+  boardView,
+  footView,
+  graphView,
+  membersView,
+  overviewView,
+  type Chrome,
+  type GraphMode,
+} from './views.ts'
 
 /** How often one visible panel re-reads the host. */
 export const POLL_INTERVAL_MS = 2_000
@@ -37,6 +45,14 @@ export type PanelTab = 'overview' | 'board' | 'members' | 'graph'
 export interface SwarmPanelInjected {
   /** Translator bound to this plugin's namespace by the browser half itself. */
   readonly translate: SwarmTranslate
+  /**
+   * Reveal one participant's own session.
+   *
+   * The browser half resolves the shell's navigation service when the action
+   * runs, so a shell that offers none leaves it `undefined` and the panel shows
+   * no action rather than a dead one.
+   */
+  readonly openSession?: (sessionId: string) => void
 }
 
 /** Props the panel is composed with: the injected face plus framework seats. */
@@ -61,13 +77,15 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const [state, setState] = useState<PanelState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   // Client state: the tab, the selected member, and each tab's own filter.
-  const [tab, setTab] = useState<PanelTab>('overview')
+  const [tab, setTab] = useState<PanelTab>('graph')
   const [selected, setSelected] = useState<string | null>(null)
   const [progressOpen, setProgressOpen] = useState(true)
   const [postQuery, setPostQuery] = useState('')
   const [failuresOnly, setFailuresOnly] = useState(false)
   const [memberQuery, setMemberQuery] = useState('')
   const [reveal, setReveal] = useState(0)
+  const [graphMode, setGraphMode] = useState<GraphMode>('hive')
+  const [hovered, setHovered] = useState<string | null>(null)
   // The stop action is a small state machine so the two-step confirm, the
   // in-flight lock and the inline failure never depend on a native dialog.
   const [stop, setStop] = useState<StopState>({ kind: 'idle' })
@@ -130,6 +148,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
       now: body.generatedAt,
       selected,
       select: (name: string) => { setSelected(previous => (previous === name ? null : name)) },
+      openSession: props.openSession,
     }
     nodes.push(
       header(swarm, t, stop, {
@@ -158,7 +177,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
           toggleFailures: () => { setFailuresOnly(active => !active) },
         },
         members: { query: memberQuery, setQuery: setMemberQuery },
-        graph: { reveal, setReveal },
+        graph: { reveal, setReveal, mode: graphMode, setMode: setGraphMode, hovered, setHovered },
       }),
     )
     if (swarm.unreadable.length > 0) {
@@ -188,7 +207,14 @@ interface ViewState {
     readonly toggleFailures: () => void
   }
   readonly members: { readonly query: string; readonly setQuery: (query: string) => void }
-  readonly graph: { readonly reveal: number; readonly setReveal: (reveal: number) => void }
+  readonly graph: {
+    readonly reveal: number
+    readonly setReveal: (reveal: number) => void
+    readonly mode: GraphMode
+    readonly setMode: (mode: GraphMode) => void
+    readonly hovered: string | null
+    readonly setHovered: (id: string | null) => void
+  }
 }
 
 /** The tab body for one tab. */
