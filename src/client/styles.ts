@@ -9,6 +9,9 @@
  */
 
 /** Id of the injected style node. */
+import { CSS as GRAPH_CSS } from './graph/styles.ts'
+
+/** Id of the panel's own stylesheet node. */
 const STYLE_ID = 'dsh-swarm-board-style'
 
 /** Everything the panel draws. */
@@ -455,8 +458,11 @@ const CSS = `
 .sb-hiveBody { display: flex; flex-direction: column; gap: 10px; }
 /* The canvas: a dotted grid with no frame, and real cards on top of it. */
 .sb-hiveScroll {
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto;
+  /* The canvas is sized by the tree; this is the floor that keeps a two-card
+     graph (hub plus one child row) clear of the ticker and the legend below. */
+  min-height: 320px;
+  max-height: 62vh;
   padding-bottom: 4px;
 }
 .sb-hiveCanvas {
@@ -709,24 +715,47 @@ const CSS = `
 .sb-skeleton[data-width='narrow'] { width: 35%; }
 `
 
+/** The vendored graph's own sheet, injected beside the panel's. */
+const GRAPH_STYLE_ID = 'dsh-swarm-board-graph-style'
+
+/** Every stylesheet this plugin owns, in injection order. */
+const SHEETS: ReadonlyArray<{ readonly id: string, readonly css: string }> = [
+  { id: STYLE_ID, css: CSS },
+  { id: GRAPH_STYLE_ID, css: GRAPH_CSS },
+]
+
 /**
- * Inject the stylesheet once per page.
+ * Inject both stylesheets once per page.
+ *
+ * The vendored graph brings its own CSS modules, generated into a string; a
+ * panel that injects only its own sheet renders the graph unstyled. Each sheet
+ * keeps its own id, so a reload replaces rather than duplicates them.
  * @returns nothing; a safe no-op outside a browser.
  */
 export function ensureStyles(): void {
   if (typeof document === 'undefined') return
-  if (document.getElementById(STYLE_ID) !== null) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = CSS
-  document.head.append(style)
+  for (const sheet of SHEETS) {
+    if (document.getElementById(sheet.id) !== null) continue
+    const style = document.createElement('style')
+    style.id = sheet.id
+    style.textContent = sheet.css
+    document.head.append(style)
+  }
 }
 
 /**
- * Remove the stylesheet this plugin injected.
+ * Remove every stylesheet this plugin injected.
  * @returns nothing; a safe no-op outside a browser.
  */
 export function dropStyles(): void {
   if (typeof document === 'undefined') return
-  document.getElementById(STYLE_ID)?.remove()
+  for (const sheet of SHEETS) document.getElementById(sheet.id)?.remove()
+}
+
+/**
+ * The ids of the style nodes this plugin owns.
+ * @returns the ids, panel sheet first.
+ */
+export function styleIds(): string[] {
+  return SHEETS.map(sheet => sheet.id)
 }

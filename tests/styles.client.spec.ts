@@ -1,0 +1,93 @@
+/**
+ * The panel's stylesheet injection.
+ *
+ * The shipped regression: only the panel's own sheet reached the document, so
+ * the vendored graph rendered with no CSS at all. These tests run `ensureStyles`
+ * against a fake document and read the text that was appended.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { dropStyles, ensureStyles, styleIds } from '../src/client/styles.ts'
+
+/** One node appended to the fake head. */
+interface FakeNode {
+  id: string
+  textContent: string
+  remove(): void
+}
+
+/** A document just real enough for the injection path. */
+function fakeDocument() {
+  const nodes: FakeNode[] = []
+  return {
+    nodes,
+    createElement(): FakeNode {
+      const node: FakeNode = {
+        id: '',
+        textContent: '',
+        remove(): void {
+          const index = nodes.indexOf(node)
+          if (index >= 0) nodes.splice(index, 1)
+        },
+      }
+      return node
+    },
+    head: {
+      append(node: FakeNode): void {
+        nodes.push(node)
+      },
+    },
+    getElementById(id: string): FakeNode | null {
+      return nodes.find(node => node.id === id) ?? null
+    },
+  }
+}
+
+/** Install a fake document for one test. */
+function installDocument(): ReturnType<typeof fakeDocument> {
+  const doc = fakeDocument()
+  ;(globalThis as { document?: unknown }).document = doc
+  return doc
+}
+
+afterEach(() => {
+  dropStyles()
+  delete (globalThis as { document?: unknown }).document
+})
+
+describe('ensureStyles', () => {
+  it('injects the vendored graph sheet, not only the panel sheet', () => {
+    const doc = installDocument()
+    ensureStyles()
+    const ids = styleIds()
+    expect(ids.length).toBe(2)
+    expect(doc.nodes.map(node => node.id)).toEqual(ids)
+    // The regression: a sheet carrying no `.sbx_` rule is the bug.
+    const graphSheet = doc.nodes.find(node => node.textContent.includes('.sbx_'))
+    expect(graphSheet).toBeDefined()
+    expect(graphSheet?.textContent).toContain('.sbx_node')
+    expect(graphSheet?.textContent).toContain('.sbx_canvas')
+    // The panel's own sheet is still there.
+    expect(doc.nodes.some(node => node.textContent.includes('.sb-panel'))).toBe(true)
+  })
+
+  it('is idempotent, so a reload cannot duplicate the sheets', () => {
+    const doc = installDocument()
+    ensureStyles()
+    ensureStyles()
+    expect(doc.nodes).toHaveLength(2)
+  })
+
+  it('removes every sheet it owns', () => {
+    const doc = installDocument()
+    ensureStyles()
+    dropStyles()
+    expect(doc.nodes).toHaveLength(0)
+    expect(styleIds()).toHaveLength(2)
+  })
+
+  it('does nothing outside a browser', () => {
+    delete (globalThis as { document?: unknown }).document
+    expect(() => { ensureStyles() }).not.toThrow()
+    expect(() => { dropStyles() }).not.toThrow()
+  })
+})

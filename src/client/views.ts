@@ -41,7 +41,6 @@ import {
 import { graphLayout, spanLabel } from './graph.ts'
 import { buildSwarmModel, tasksEdges, type TasksNode } from './graph/tasks-model.ts'
 import { layoutTasksGraph } from './graph/tasks-graph-layout.ts'
-import { styles as graphStyles } from './graph/styles.ts'
 import { TasksGraph } from './graph/TasksGraph.tsx'
 import { cardStatus, tickerLine } from './live.ts'
 import { FOLD_IDLE_MIN } from './graph/tasks-model.ts'
@@ -569,10 +568,9 @@ function hiveBody(
     ? undefined
     : swarm.members.find(member => member.name === chrome.selected)
   return h('div', { className: 'sb-hiveBody' },
-    h('style', { key: 'sbx-styles' }, graphStyles.CSS),
     swarm.members.length === 0 ? h('p', { className: 'sb-note' }, t('hiveEmptyMembers')) : null,
     swarm.posts.length === 0 ? h('p', { className: 'sb-note' }, t('hiveEmptyPosts')) : null,
-    h(TasksGraph, {
+    h('div', { className: 'sb-hiveScroll' }, h(TasksGraph, {
       nodes: model,
       edges,
       layout,
@@ -591,7 +589,7 @@ function hiveBody(
       onToggleFold: state.toggleGroup,
       hovered: state.hovered,
       onHover: state.setHovered,
-    }),
+    })),
     h('p', { className: 'sb-ticker', 'data-kind': ticker.kind }, ticker.text),
     canCollapse
       ? h('button', { className: 'sb-button sb-hiveCollapse', type: 'button', onClick: state.toggleGroup }, t('hiveGroupCollapse'))

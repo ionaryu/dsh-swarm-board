@@ -194,7 +194,10 @@ export function TasksGraph(props: TasksGraphProps): ReactNode {
   }
   return (
     <div className={cx(styles.graphView)} data-mode="hive">
-      <div className={cx(styles.canvas)}>
+      <div
+        className={cx(styles.canvas)}
+        style={{ minHeight: `${String(Math.max(320, props.layout.height))}px` }}
+      >
         <div
           className={cx(styles.canvasInner)}
           style={{ width: `${String(props.layout.width)}px`, height: `${String(props.layout.height)}px` }}
