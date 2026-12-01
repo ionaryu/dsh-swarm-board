@@ -314,9 +314,14 @@ function mount(body: SnapshotBody, opened: string[] = []) {
     tree = render()
     return tree
   }
+  const firstRender = tree
   const mounted = {
     get tree(): unknown {
       return current()
+    },
+    /** The tree the very first render produced, before any poll or click. */
+    get first(): unknown {
+      return firstRender
     },
     /** Click the first element with this class and re-render. */
     click(className: string): void {
@@ -344,6 +349,14 @@ function mount(body: SnapshotBody, opened: string[] = []) {
       if (typeof onInput !== 'function') throw new Error('the search field has no input handler')
       ;(onInput as (event: unknown) => void)({ currentTarget: { value } })
       current()
+    },
+    /**
+     * Replace the payload the panel shows, as a poll would, and re-render.
+     * @param next - the snapshot body the next render reads.
+     */
+    setBody(next: SnapshotBody): unknown {
+      slots[0] = { kind: 'ok', value: next }
+      return current()
     },
     /** Click the first clickable element whose `prop` equals `value`, and re-render. */
     clickProp(prop: string, value: string): void {
@@ -864,6 +877,47 @@ describe('the built browser half', () => {
     // Keyboard focus behaves like the pointer.
     view.fire('data-node', 'parser', 'onFocus')
     expect(edgeState().some(edge => edge.dim === 'true')).toBe(true)
+  })
+
+  it('draws an edge in once and leaves it settled on every repaint', () => {
+    const body = BODY
+    const view = mount(body)
+    view.tab('graph')
+    const entering = (tree: unknown): unknown[] =>
+      allByClass(tree, 'sb-hiveEdgeGroup')
+        .filter(group => group.props['data-enter'] === 'true')
+        .map(group => group.props['data-edge'])
+    // The first paint draws every edge in.
+    expect(entering(view.first).length).toBeGreaterThan(0)
+
+    // The same payload again — one poll later — has nothing new to draw.
+    expect(entering(view.tree)).toEqual([])
+    expect(allByClass(view.tree, 'sb-hiveEdgeGroup').map(group => group.props['data-enter']))
+      .toEqual(allByClass(view.tree, 'sb-hiveEdgeGroup').map(() => undefined))
+
+    // A post on a brand-new pair animates that pair, and only that pair.
+    const swarm = body.swarm!
+    const next: SnapshotBody = {
+      ...body,
+      swarm: {
+        ...swarm,
+        posts: [...swarm.posts, {
+          seq: 99,
+          from: 'lead',
+          to: ['beta'],
+          text: 'one more',
+          truncated: false,
+          time: 1_700_000_099_000,
+          notice: false,
+          delivery: [],
+        }],
+        members: swarm.members.map(member => member.name === 'parser'
+          ? { ...member, name: 'beta', state: 'waiting' as const, posts: { count: 0, lastAt: null, lastSeq: null, lastText: null } }
+          : member),
+      },
+    }
+    const afterNewPair = view.setBody(next)
+    expect(entering(afterNewPair)).toEqual(['lead->beta'])
   })
 
   it('selects a member node into a card and opens its session', () => {

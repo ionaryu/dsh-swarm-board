@@ -80,6 +80,40 @@ export interface SubtitleInput {
 }
 
 /**
+ * Ordered pairs whose aggregate is new since the payload that was on screen.
+ *
+ * An edge is drawn once; only a pair that did not exist before, or whose newest
+ * post is newer than the previous payload's, plays the entrance animation — a
+ * repaint of the same board renders in its settled state.
+ * @param previous - the board window the panel showed before, or null on first paint.
+ * @param current - the board window to draw now.
+ * @returns the ids of the edges that should animate in.
+ */
+export function newEdgePairs(
+  previous: readonly SnapshotPost[] | null,
+  current: readonly SnapshotPost[],
+): ReadonlySet<string> {
+  const newest = (posts: readonly SnapshotPost[]): Map<string, number> => {
+    const pairs = new Map<string, number>()
+    for (const post of posts) {
+      if (post.notice) continue
+      for (const to of post.to) {
+        const key = `${post.from}->${to}`
+        pairs.set(key, Math.max(pairs.get(key) ?? 0, post.seq))
+      }
+    }
+    return pairs
+  }
+  const before = newest(previous ?? [])
+  const entering = new Set<string>()
+  for (const [key, seq] of newest(current)) {
+    const seen = before.get(key)
+    if (seen === undefined || seq > seen) entering.add(key)
+  }
+  return entering
+}
+
+/**
  * The subtitle under one node.
  *
  * A member reports its own session: a tool, the head of its last message, or

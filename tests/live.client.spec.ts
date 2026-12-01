@@ -5,7 +5,19 @@
  */
 import { describe, expect, it } from 'vitest'
 import { memberView, postView, swarmView } from './fixtures.ts'
-import { POLL_FAST_MS, POLL_IDLE_MS, SUBTITLE_CHARS, arrivedSeq, clipLine, hubActivityDetail, nodeSubtitle, pollInterval, tickerAge, tickerLine } from '../src/client/live.ts'
+import {
+  POLL_FAST_MS,
+  POLL_IDLE_MS,
+  SUBTITLE_CHARS,
+  arrivedSeq,
+  clipLine,
+  hubActivityDetail,
+  newEdgePairs,
+  nodeSubtitle,
+  pollInterval,
+  tickerAge,
+  tickerLine,
+} from '../src/client/live.ts'
 import { dictionaryTranslator, en, ko } from '../src/client/locales.ts'
 
 const EN = dictionaryTranslator(en)
@@ -48,6 +60,39 @@ describe('clipLine', () => {
     expect(clipLine('Running swarm_read', 12)).toBe('Running swa…')
     // One unbroken token has no boundary, so it is cut where it falls.
     expect(clipLine('x'.repeat(40))).toHaveLength(SUBTITLE_CHARS)
+  })
+})
+
+describe('newEdgePairs', () => {
+  const post = (seq: number, from: string, to: string[]) => ({
+    seq, from, to, text: 'x', truncated: false, time: seq, notice: false, delivery: [],
+  })
+
+  it('marks every pair on the first paint', () => {
+    const current = [post(1, 'lead', ['alpha'])]
+    expect([...newEdgePairs(null, current)]).toEqual(['lead->alpha'])
+  })
+
+  it('marks nothing when the board repaints unchanged', () => {
+    const current = [post(1, 'lead', ['alpha']), post(2, 'alpha', ['beta'])]
+    expect([...newEdgePairs(current, current)]).toEqual([])
+    // A fresh array with the same content is still the same board.
+    expect([...newEdgePairs([...current], [...current])]).toEqual([])
+  })
+
+  it('marks only the pair a new post landed on', () => {
+    const before = [post(1, 'lead', ['alpha']), post(2, 'alpha', ['beta'])]
+    const after = [...before, post(3, 'lead', ['gamma'])]
+    expect([...newEdgePairs(before, after)]).toEqual(['lead->gamma'])
+    // The same pair again is not new, but a newer post on it is.
+    expect([...newEdgePairs(before, [...before, post(4, 'lead', ['alpha'])])]).toEqual(['lead->alpha'])
+    expect([...newEdgePairs(after, [...after, post(5, 'alpha', ['beta'])])]).toEqual(['alpha->beta'])
+  })
+
+  it('ignores runtime notices', () => {
+    const before = [post(1, 'lead', ['alpha'])]
+    const after = [post(1, 'lead', ['alpha']), { ...post(2, 'swarm', ['lead']), notice: true }]
+    expect([...newEdgePairs(before, after)]).toEqual([])
   })
 })
 

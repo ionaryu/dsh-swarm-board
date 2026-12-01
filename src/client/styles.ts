@@ -471,8 +471,10 @@ const CSS = `
      dash, so the graph never reads as bare nodes. */
   stroke-dasharray: none;
   stroke-dashoffset: 0;
-  /* The draw-in runs once on mount and leaves no dash behind: the keyframes use
-     the path's own length, and the base state applies again when they end. */
+}
+/* The draw-in belongs to a pair that is new in this payload: a settled edge has
+   no animation at all, so a repoll cannot make the graph flicker. */
+.sb-hiveEdgeGroup[data-enter='true'] .sb-hiveEdge:not([data-animated='true']) {
   animation: sb-draw 380ms ease-out;
 }
 .sb-hiveEdge[data-tone='back'] { stroke: var(--sb-edge-back); }

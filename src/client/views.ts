@@ -474,7 +474,12 @@ const PLOT_HEIGHT = 220
 const PLOT_GUTTER = 96
 
 /** The Graph tab: one header with the board's totals and the body switch. */
-export function graphView(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): ReactElement {
+export function graphView(
+  swarm: SnapshotSwarm,
+  chrome: Chrome,
+  state: GraphState,
+  enteringEdges: ReadonlySet<string> = new Set(),
+): ReactElement {
   const { t } = chrome
   const span = boardSpan(swarm.posts)
   const modes: Array<{ mode: GraphMode; label: string }> = [
@@ -508,7 +513,7 @@ export function graphView(swarm: SnapshotSwarm, chrome: Chrome, state: GraphStat
     // the graph is missing, so it says so where the drawing starts.
     swarm.boardFromSession ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress')) : null,
     state.mode === 'hive'
-      ? hiveBody(swarm, chrome, state)
+      ? hiveBody(swarm, chrome, state, enteringEdges)
       : timelineBody(swarm, chrome, state),
   )
 }
@@ -520,7 +525,12 @@ function boardSpan(posts: readonly SnapshotPost[]): number {
 }
 
 /** The hive body: the node-link drawing, its ticker, legend and selection card. */
-function hiveBody(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): ReactElement {
+function hiveBody(
+  swarm: SnapshotSwarm,
+  chrome: Chrome,
+  state: GraphState,
+  enteringEdges: ReadonlySet<string>,
+): ReactElement {
   const { t } = chrome
   const graph = hiveLayout({
     coordinator: swarm.coordinator,
@@ -562,7 +572,7 @@ function hiveBody(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): Reac
       'aria-label': t('hiveLabel'),
       preserveAspectRatio: 'xMidYMid meet',
     },
-    ...graph.edges.map(edge => hiveEdge(edge, dimmed(edge), state)),
+    ...graph.edges.map(edge => hiveEdge(edge, dimmed(edge), state, enteringEdges.has(edge.id))),
     ...graph.nodes.map(node => hiveNode(node, swarm, chrome, state, selected?.name)),
     ),
     // One line that changes even when the geometry does not.
@@ -587,11 +597,14 @@ function hiveBody(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): Reac
 }
 
 /** One aggregated edge, with its hit area, tooltip and newest-post label. */
-function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState): ReactElement {
+function hiveEdge(edge: HiveEdge, dim: boolean, state: GraphState, enters: boolean): ReactElement {
   return h('g', {
     key: `edge-${edge.id}`,
     className: 'sb-hiveEdgeGroup',
     'data-edge': edge.id,
+    // Only a pair that is new in this payload draws in; a settled edge must not
+    // replay the entrance on every poll.
+    'data-enter': enters ? 'true' : undefined,
     'data-dim': dim ? 'true' : undefined,
     'data-flash': state.flashSeq !== null && edge.seq === state.flashSeq ? 'true' : undefined,
     tabIndex: 0,
@@ -726,8 +739,9 @@ function hiveNode(
     // sits, so nothing here can drift back into the edge corridor.
     h('text', {
       className: 'sb-hiveName',
+      x: node.captionX,
       y: band.name,
-      'text-anchor': 'middle',
+      'text-anchor': node.captionAnchor,
     }, clipLine(title, node.nameChars)),
     // A ring that leaves no room hides the subtitle instead of writing it over
     // a neighbour; the tooltip and the ticker still carry the line.
@@ -735,8 +749,9 @@ function hiveNode(
       ? null
       : h('text', {
         className: 'sb-hiveSubtitle',
+        x: node.captionX,
         y: band.subtitle,
-        'text-anchor': 'middle',
+        'text-anchor': node.captionAnchor,
       }, subtitle),
     node.posts === 0
       ? null

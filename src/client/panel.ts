@@ -17,13 +17,13 @@
  */
 
 import { createElement as h, useEffect, useMemo, useState, type ReactElement } from 'react'
-import type { SnapshotSwarm } from '../snapshot-types.ts'
+import type { SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
 import { fetchSnapshot, postStop } from './api.ts'
 import type { UseSessions } from './context.ts'
 import { chipLabelKey, statusChip, titleOf } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
-import { arrivedSeq, pollInterval } from './live.ts'
+import { arrivedSeq, newEdgePairs, pollInterval } from './live.ts'
 import { startPolling } from './poll.ts'
 import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts'
 import {
@@ -94,6 +94,11 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const [stoppedLine, setStoppedLine] = useState(false)
   /** Newest post the panel has already shown, for the one-shot flash. */
   const [seenSeq, setSeenSeq] = useState<number | null>(null)
+  // The board window the panel drew last, so only a genuinely new pair animates.
+  // The holder is state so it survives renders, and is written during render the
+  // way `cadence` is: the value is a record of what is already on screen, not
+  // something a render has to react to.
+  const [drawn] = useState<{ posts: readonly SnapshotPost[] | null }>({ posts: null })
   // The poll reads this holder on every schedule, so a running member speeds the
   // loop up without restarting it.
   const cadence = useMemo(() => ({ running: 0 }), [])
@@ -149,6 +154,10 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
     if (newestSeq === null || newestSeq === seenSeq) return
     setSeenSeq(newestSeq)
   }, [newestSeq, seenSeq])
+  // Edges draw in only when their pair is new since the board that was on
+  // screen; a repaint of the same board renders every edge settled.
+  const enteringEdges = newEdgePairs(drawn.posts, swarmOf?.posts ?? [])
+  drawn.posts = swarmOf?.posts ?? null
   const nodes: unknown[] = []
   if (state.kind === 'error' && body !== undefined) {
     nodes.push(h('p', { className: 'sb-banner', key: 'banner' }, `${t('errorTitle')}: ${state.message}`))
@@ -196,6 +205,7 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
         },
         members: { query: memberQuery, setQuery: setMemberQuery },
         graph: {
+          entering: enteringEdges,
           reveal,
           setReveal,
           mode: graphMode,
@@ -236,6 +246,8 @@ interface ViewState {
   }
   readonly members: { readonly query: string; readonly setQuery: (query: string) => void }
   readonly graph: {
+    /** Edges whose pair is new in this payload, so only they draw in. */
+    readonly entering: ReadonlySet<string>
     readonly reveal: number
     readonly setReveal: (reveal: number) => void
     readonly mode: GraphMode
@@ -254,7 +266,7 @@ function view(swarm: SnapshotSwarm, tab: PanelTab, chrome: Chrome, state: ViewSt
     case 'overview': return overviewView(swarm, chrome, state.progressOpen, state.toggleProgress)
     case 'board': return boardView(swarm, chrome, state.board)
     case 'members': return membersView(swarm, chrome, state.members)
-    case 'graph': return graphView(swarm, chrome, state.graph)
+    case 'graph': return graphView(swarm, chrome, state.graph, state.graph.entering)
   }
 }
 

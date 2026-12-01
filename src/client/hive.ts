@@ -86,7 +86,7 @@ export interface HiveEdgeStyle {
 }
 
 /** One node before its caption budget is measured. */
-type UnmeasuredNode = Omit<HiveNode, 'labelChars' | 'nameChars' | 'labelSide' | 'badge'>
+type UnmeasuredNode = Omit<HiveNode, 'labelChars' | 'nameChars' | 'labelSide' | 'badge' | 'captionX' | 'captionAnchor'>
 
 /** One participant in the hive. */
 export interface HiveNode {
@@ -118,6 +118,10 @@ export interface HiveNode {
   readonly labelSide: 'above' | 'below' | 'inside'
   /** Where the post-count badge sits, relative to the node centre. */
   readonly badge: { readonly x: number, readonly y: number }
+  /** The x offset, from the node centre, both caption lines are anchored at. */
+  readonly captionX: number
+  /** How the caption lines are anchored at `captionX`. */
+  readonly captionAnchor: 'start' | 'middle' | 'end'
   /**
    * Characters the subtitle may use before it would reach another node.
    *
@@ -265,8 +269,12 @@ export function captionBaselines(side: 'above' | 'below' | 'inside', radius: num
 export function captionBoxes(node: HiveNode): Array<{ x1: number, y1: number, x2: number, y2: number }> {
   const band = captionBaselines(node.labelSide, node.radius)
   const line = (chars: number, baseline: number) => {
-    const half = Math.max(18, chars * CHAR_WIDTH * 0.5)
-    return { x1: node.x - half, y1: node.y + baseline - 8, x2: node.x + half, y2: node.y + baseline + 2 }
+    const width = Math.max(36, chars * CHAR_WIDTH)
+    const anchorX = node.x + node.captionX
+    const x1 = node.captionAnchor === 'middle'
+      ? anchorX - width / 2
+      : node.captionAnchor === 'start' ? anchorX : anchorX - width
+    return { x1, y1: node.y + baseline - 8, x2: x1 + width, y2: node.y + baseline + 2 }
   }
   const title = node.kind === 'group' ? 9 : node.name.length + 1
   const boxes = [line(Math.min(title, node.nameChars), band.name)]
@@ -380,16 +388,21 @@ export function hiveLayout(input: HiveInput): HiveGraph {
     ))
   }
   const edgeSamples = [...curves.values()].flatMap(curve => sampleCurve(curve))
-  const placementOf = new Map<string, { labelSide: 'above' | 'below' | 'inside', labelChars: number }>()
+  const placementOf = new Map<string, CaptionPlacement>()
   for (const node of nodes) {
     if (node.kind === 'coordinator') {
-      placementOf.set(node.id, { labelSide: 'inside', labelChars: HUB_CAPTION_CHARS })
+      placementOf.set(node.id, { labelSide: 'inside', labelChars: HUB_CAPTION_CHARS, captionX: 0, captionAnchor: 'middle' })
       continue
     }
-    placementOf.set(node.id, chooseCaption(node, nodes, placementOf, edgeSamples, centerY))
+    placementOf.set(node.id, chooseCaption(node, nodes, placementOf, edgeSamples, width, centerX, centerY))
   }
   const withPlacement = nodes.map(node => {
-    const placement = placementOf.get(node.id) ?? { labelSide: 'below' as const, labelChars: 0 }
+    const placement = placementOf.get(node.id) ?? {
+      labelSide: 'below' as const,
+      labelChars: 0,
+      captionX: 0,
+      captionAnchor: 'middle' as const,
+    }
     const placed = { ...node, ...placement }
     return {
       ...placed,
@@ -528,8 +541,19 @@ function sampleCurve(curve: Curve, steps = 24): HivePoint[] {
   return points
 }
 
+/** One node's caption placement. */
+interface CaptionPlacement {
+  readonly labelSide: 'above' | 'below' | 'inside'
+  readonly labelChars: number
+  readonly captionX: number
+  readonly captionAnchor: 'start' | 'middle' | 'end'
+}
+
+/** Gap between a side caption and its circle's rim, in viewbox units. */
+const CAPTION_SIDE_GAP = 8
+
 /**
- * Choose a node's caption side and budget.
+ * Choose a node's caption side, anchor and budget.
  *
  * The outward side is preferred — above for an upper node, below for a lower one
  * — and the other side is taken when the preferred one would put a caption on an
@@ -546,32 +570,70 @@ function sampleCurve(curve: Curve, steps = 24): HivePoint[] {
 function chooseCaption(
   node: UnmeasuredNode,
   nodes: readonly UnmeasuredNode[],
-  chosen: ReadonlyMap<string, { labelSide: 'above' | 'below' | 'inside', labelChars: number }>,
+  chosen: ReadonlyMap<string, CaptionPlacement>,
   edgeSamples: readonly HivePoint[],
+  width: number,
+  centerX: number,
   centerY: number,
-): { labelSide: 'above' | 'below' | 'inside', labelChars: number } {
+): CaptionPlacement {
   const outward = node.y < centerY ? 'above' as const : 'below' as const
-  const order = outward === 'above' ? ['above', 'below'] as const : ['below', 'above'] as const
-  const measured = nodes.map(other => ({
-    ...other,
-    labelSide: chosen.get(other.id)?.labelSide
-      ?? (other.kind === 'coordinator' ? 'inside' as const : other.y < centerY ? 'above' as const : 'below' as const),
+  const other = outward === 'above' ? 'below' as const : 'above' as const
+  const measured = nodes.map(entry => ({
+    ...entry,
+    labelSide: chosen.get(entry.id)?.labelSide
+      ?? (entry.kind === 'coordinator' ? 'inside' as const : entry.y < centerY ? 'above' as const : 'below' as const),
   }))
-  let fallback: { labelSide: 'above' | 'below', labelChars: number } | null = null
-  for (const side of order) {
-    const chars = labelCharsFor({ ...node, labelSide: side }, measured)
-    const candidate: HiveNode = {
+  // A left or right node hangs its caption off that side, starting beyond the
+  // rim, because a caption centred on such a node writes across its own circle.
+  const onSide = Math.abs(node.y - centerY) <= node.radius + 2
+  const candidates: CaptionPlacement[] = []
+  if (onSide) {
+    const right = node.x >= centerX
+    const offset = (right ? 1 : -1) * (node.radius + CAPTION_SIDE_GAP)
+    const anchorX = node.x + offset
+    const room = right ? width - 6 - anchorX : anchorX - 6
+    const chars = Math.min(SUBTITLE_MAX_CHARS, Math.floor(room / CHAR_WIDTH))
+    if (chars >= 6) {
+      candidates.push({ labelSide: outward, labelChars: chars, captionX: offset, captionAnchor: right ? 'start' : 'end' })
+    }
+  }
+  candidates.push({ labelSide: outward, labelChars: labelCharsFor({ ...node, labelSide: outward }, measured), captionX: 0, captionAnchor: 'middle' })
+  candidates.push({ labelSide: other, labelChars: labelCharsFor({ ...node, labelSide: other }, measured), captionX: 0, captionAnchor: 'middle' })
+
+  let best: CaptionPlacement | null = null
+  for (const candidate of candidates) {
+    if (candidate.labelChars === 0) continue
+    const placed: HiveNode = {
       ...node,
-      labelSide: side,
-      labelChars: chars,
-      nameChars: SUBTITLE_MAX_CHARS,
+      ...candidate,
+      nameChars: Math.min(SUBTITLE_MAX_CHARS, candidate.labelChars),
       badge: { x: 0, y: 0 },
     }
-    const clear = chars > 0 && captionBoxes(candidate).every(box => !edgeSamples.some(point => pointHits(box, point)))
-    if (clear) return { labelSide: side, labelChars: chars }
-    if (fallback === null || chars > fallback.labelChars) fallback = { labelSide: side, labelChars: chars }
+    const boxes = captionBoxes(placed)
+    const inside = boxes.every(box => box.x1 >= 4 && box.x2 <= width - 4 && box.y1 >= 0 && box.y2 <= HIVE_HEIGHT)
+    const clearEdges = boxes.every(box => !edgeSamples.some(point => pointHits(box, point)))
+    // A caption must not write over any circle, including its own.
+    const clearCircles = boxes.every(box => nodes.every(entry => entry.id === node.id
+      ? !boxHitsOwnCircle(box, node)
+      : !circleHits(box, entry)))
+    if (inside && clearEdges && clearCircles) return candidate
+    if (best === null || candidate.labelChars > best.labelChars) best = candidate
   }
-  return fallback ?? { labelSide: outward, labelChars: 0 }
+  return best ?? { labelSide: outward, labelChars: 0, captionX: 0, captionAnchor: 'middle' }
+}
+
+/** Whether a box touches the node's own drawn circle. */
+function boxHitsOwnCircle(box: { x1: number, y1: number, x2: number, y2: number }, node: UnmeasuredNode): boolean {
+  const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
+  const nearestY = Math.min(Math.max(node.y, box.y1), box.y2)
+  return Math.hypot(node.x - nearestX, node.y - nearestY) < node.radius + 5
+}
+
+/** Whether a box touches another node's drawn circle. */
+function circleHits(box: { x1: number, y1: number, x2: number, y2: number }, node: UnmeasuredNode): boolean {
+  const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
+  const nearestY = Math.min(Math.max(node.y, box.y1), box.y2)
+  return Math.hypot(node.x - nearestX, node.y - nearestY) < node.radius + 5
 }
 
 /** Whether a sampling point is inside one box, with a stroke's worth of margin. */

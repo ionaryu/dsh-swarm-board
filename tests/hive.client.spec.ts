@@ -326,6 +326,11 @@ function boxesOverlap(a: Box, b: Box): boolean {
   return a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2
 }
 
+/** Whether a box touches a node's own drawn circle. */
+function boxHitsOwnCircle(box: Box, node: { x: number, y: number, radius: number }): boolean {
+  return boxHitsCircle(box, node)
+}
+
 /** Whether a box touches a circle. */
 function boxHitsCircle(box: Box, node: { x: number, y: number, radius: number }): boolean {
   const nearestX = Math.min(Math.max(node.x, box.x1), box.x2)
@@ -502,6 +507,39 @@ describe('hiveLayout corridor clearance', () => {
     for (const { name, graph } of cases()) {
       expect(graph.ring, name).toBeGreaterThanOrEqual(HIVE_MIN_RING)
       expect(graph.ring, name).toBeLessThanOrEqual(HIVE_MAX_RING_RADIUS)
+    }
+  })
+
+  it('keeps every caption off its own circle and inside the viewbox', () => {
+    for (const { name, graph } of cases()) {
+      for (const node of graph.nodes) {
+        if (node.kind === 'coordinator') continue
+        for (const box of captionBoxes(node)) {
+          expect(boxHitsOwnCircle(box, node), `${name}: ${node.id}'s caption and its own circle`).toBe(false)
+          expect(box.x1, `${name}: ${node.id} left`).toBeGreaterThanOrEqual(0)
+          expect(box.x2, `${name}: ${node.id} right`).toBeLessThanOrEqual(graph.width)
+          expect(box.y1, `${name}: ${node.id} top`).toBeGreaterThanOrEqual(0)
+          expect(box.y2, `${name}: ${node.id} bottom`).toBeLessThanOrEqual(graph.height)
+        }
+      }
+    }
+  })
+
+  it('starts a side caption outside its own rim', () => {
+    const swarm = waitingSwarmOf(4)
+    const graph = hiveLayout({ coordinator: swarm.coordinator, members: swarm.members, posts: [], expanded: true })
+    const right = graph.nodes.find(node => node.kind === 'member' && node.x > graph.centerX && Math.abs(node.y - graph.centerY) < 1)
+    const left = graph.nodes.find(node => node.kind === 'member' && node.x < graph.centerX && Math.abs(node.y - graph.centerY) < 1)
+    expect(right).toBeDefined()
+    expect(left).toBeDefined()
+    for (const [node, anchor] of [[right!, 'start'], [left!, 'end']] as const) {
+      expect(node.captionAnchor).toBe(anchor)
+      // The anchor sits a gap outside the rim, on the side away from the centre.
+      const rim = node.radius + 5
+      expect(Math.abs(node.captionX)).toBeGreaterThanOrEqual(rim)
+      for (const box of captionBoxes(node)) {
+        expect(boxHitsOwnCircle(box, node)).toBe(false)
+      }
     }
   })
 
