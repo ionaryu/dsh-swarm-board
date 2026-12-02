@@ -124,6 +124,13 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
       setSelected(null)
       setHovered(null)
       setReveal(0)
+      // The filters belong to the conversation they were typed against: a
+      // failure filter left on would make the next conversation's board read
+      // as empty.
+      setPostQuery('')
+      setMemberQuery('')
+      setFailuresOnly(false)
+      setGroupOpen(false)
       drawn.cards = null
     }
     return () => {

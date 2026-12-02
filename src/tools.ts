@@ -147,20 +147,26 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       // the name check and the member limit cannot both be passed twice.
       const pending = pendingNamesOf(swarm)
       if (pending.has(name)) throw new Error(`@${name} is already being added right now; wait for it to start`)
+      if (swarm.members.has(name)) {
+        throw new Error(`@${name} is already a member of this swarm; pick another name`)
+      }
+      // The limit is checked before the reservation, so a burst of calls is
+      // refused in arrival order: reserving first would let a later call win
+      // and refuse a caller that was inside the limit when it arrived.
+      const live = liveMembers(swarm)
+      if (live.length + pending.size >= runtime.config.maxMembers) {
+        throw new Error(
+          `this swarm already has ${live.length + pending.size} members running or starting (maxMembers); `
+          + 'remove one or wait for a start to finish before adding another',
+        )
+      }
       pending.add(name)
       try {
-        if (swarm.members.has(name)) {
-          throw new Error(`@${name} is already a member of this swarm; pick another name`)
-        }
         if ((await takenNames(runtime, swarm)).has(name)) {
           throw new Error(
             `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here. `
             + 'That catalog is append-only, so removing a member never frees its name; use a different name.',
           )
-        }
-        const live = liveMembers(swarm)
-        if (live.length + pending.size > runtime.config.maxMembers) {
-          throw new Error(`this swarm already has ${live.length} live members (maxMembers); remove one before adding another`)
         }
         const capacity = capacityOf(runtime, agent)
         if (capacity !== undefined && capacity.running >= capacity.limit) {
@@ -200,6 +206,10 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
           run: activation,
         }
         runtime.store.addMember(swarm, member)
+        // The member is in the swarm now, so its reservation has done its job:
+        // holding it through the save below would count this join twice in the
+        // `live + pending` limit while the file is being written.
+        pending.delete(name)
         runtime.store.append(swarm, {
           from: 'swarm',
           to: [],

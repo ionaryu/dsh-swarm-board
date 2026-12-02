@@ -208,6 +208,26 @@ describe('SwarmFiles', () => {
     expect(await readdir(dir)).toContain('coord-1.json.corrupt')
   })
 
+  it('ignores a board whose owner is empty or whose dropped count is not a count', async () => {
+    const dir = await tempDir()
+    const files = filesIn(dir)
+    const record = recordOf(sampleSwarm(newStore()), 1)
+    const owned = {
+      ...record,
+      swarm: { ...record.swarm, coordinatorId: '' },
+    }
+    await writeFile(join(dir, 'blank-owner.json'), JSON.stringify(owned), 'utf8')
+    expect(await files.load('blank-owner')).toBeUndefined()
+    const counted = {
+      ...record,
+      swarm: { ...record.swarm, dropped: -1 },
+    }
+    await writeFile(join(dir, 'negative-dropped.json'), JSON.stringify(counted), 'utf8')
+    expect(await files.load('negative-dropped')).toBeUndefined()
+    // A wrong-shaped field never turns into a restored board.
+    expect((await readdir(dir)).filter(name => name.endsWith('.corrupt'))).toHaveLength(2)
+  })
+
   it('prunes old files and keeps recent ones', async () => {
     const dir = await tempDir()
     const files = filesIn(dir, 30)

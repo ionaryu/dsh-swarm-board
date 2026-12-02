@@ -384,8 +384,10 @@ function postOf(post: BoardPost): PersistedPost {
 function isRecord(record: StoredRecord): boolean {
   const swarm = record.swarm
   if (swarm === null || typeof swarm !== 'object') return false
-  if (swarm.coordinatorId !== undefined && typeof swarm.coordinatorId !== 'string') return false
-  if (swarm.dropped !== undefined && typeof swarm.dropped !== 'number') return false
+  // An empty owner names nobody, and a dropped count is a count of posts.
+  if (swarm.coordinatorId !== undefined
+    && (typeof swarm.coordinatorId !== 'string' || swarm.coordinatorId === '')) return false
+  if (swarm.dropped !== undefined && !(Number.isInteger(swarm.dropped) && swarm.dropped >= 0)) return false
   if (typeof swarm.title !== 'string' || typeof swarm.task !== 'string') return false
   if (typeof swarm.provider !== 'string' || typeof swarm.createdAt !== 'number') return false
   if (typeof swarm.closed !== 'boolean') return false

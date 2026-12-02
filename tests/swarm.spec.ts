@@ -393,17 +393,19 @@ describe('swarm_add_member', () => {
       h.addMember(h.lead, { name: 'parser', brief: 'x' }),
       h.addMember(h.lead, { name: 'parser', brief: 'y' }),
     ])
-    expect(same.filter(entry => entry.status === 'rejected')).toHaveLength(1)
-    expect(String((same.find(entry => entry.status === 'rejected') as PromiseRejectedResult).reason))
+    expect(same.map(entry => entry.status)).toEqual(['fulfilled', 'rejected'])
+    expect(String((same[1] as PromiseRejectedResult).reason))
       .toMatch(/being added/)
     expect(h.record.activations).toHaveLength(1)
-    // The reservation also counts toward the member limit while it is held.
+    // A burst past maxMembers is refused at the call that arrived when the
+    // swarm was already full, never at the call that was inside the limit when
+    // it arrived.
     const limited = await Promise.allSettled([
       h.addMember(h.lead, { name: 'docs', brief: 'x' }),
       h.addMember(h.lead, { name: 'checks', brief: 'y' }),
     ])
-    expect(limited.filter(entry => entry.status === 'rejected')).toHaveLength(1)
-    expect(String((limited.find(entry => entry.status === 'rejected') as PromiseRejectedResult).reason))
+    expect(limited.map(entry => entry.status)).toEqual(['fulfilled', 'rejected'])
+    expect(String((limited[1] as PromiseRejectedResult).reason))
       .toMatch(/maxMembers/)
     expect(h.runtime.store.forCoordinator(h.lead.id)?.members.size).toBe(2)
   })
@@ -1012,6 +1014,38 @@ describe('board persistence', () => {
     // And the board still lives in the coordinator's one file.
     const { readdir } = await import('node:fs/promises')
     expect(await readdir(stateDir)).toEqual([`${restarted.lead.id}.json`])
+  })
+
+  it('does not count a starting member twice while its join is being saved', async () => {
+    const stateDir = await tempDir()
+    const h = harness({ stateDir, config: { maxMembers: 2 } })
+    await h.run('do work')
+    const files = h.runtime.files
+    if (files === undefined) throw new Error('persistence expected')
+    const save = files.save.bind(files)
+    let releaseSave: (() => void) | undefined
+    const held = new Promise<void>((resolve) => { releaseSave = resolve })
+    let signalArrival: (() => void) | undefined
+    const arrived = new Promise<void>((resolve) => { signalArrival = resolve })
+    let first = true
+    files.save = async (swarm) => {
+      if (first) {
+        first = false
+        signalArrival?.()
+        await held
+      }
+      return save(swarm)
+    }
+    const parser = h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    // The first add is now a member and is waiting on its join file.
+    await arrived
+    const docs = h.addMember(h.lead, { name: 'docs', brief: 'y' })
+    releaseSave?.()
+    await expect(parser).resolves.toContain('Started @parser')
+    // The second member still fits: a join that already happened is not also
+    // a reservation, or maxMembers would count it twice and refuse this add.
+    await expect(docs).resolves.toContain('Started @docs')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.members.size).toBe(2)
   })
 
   it('writes nothing when persistence is off', async () => {

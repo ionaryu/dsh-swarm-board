@@ -544,6 +544,35 @@ describe('readSnapshot', () => {
     expect(body.swarm?.posts.length).toBeLessThan(200)
     expect(Buffer.byteLength(JSON.stringify(body), 'utf8')).toBeLessThan(256 * 1024)
   })
+
+  it('shortens the kept post before dropping the whole window', async () => {
+    const { runtime, store } = build()
+    const swarm = swarmOf(store)
+    for (let index = 0; index < 4; index += 1) {
+      store.append(swarm, {
+        from: 'lead',
+        to: [],
+        text: `${String(index)} ${'y'.repeat(3_900)}`,
+        time: NOW + index,
+      })
+    }
+    // A budget this small is only reachable through the injected bound: with
+    // the real one the window fits while it is still dropping posts, so the
+    // ladder's later rungs are untested otherwise.
+    const body = await readSnapshot(runtime, {
+      sessionId: 'coordinator',
+      posts: 4,
+      textChars: 4_000,
+      briefChars: 2_000,
+    }, { ...depsOf(report({})), bodyBudget: 4_000 })
+    // One post survives, clipped, instead of the board going empty.
+    expect(body.swarm?.posts).toHaveLength(1)
+    expect(body.trim?.droppedPosts).toBe(3)
+    expect(body.trim?.textChars).toBeLessThan(4_000)
+    expect(body.swarm?.posts[0]?.truncated).toBe(true)
+    // The brief bound was not the one that moved.
+    expect(body.trim?.briefChars).toBe(2_000)
+  })
 })
 
 describe('parseSnapshotQuery', () => {

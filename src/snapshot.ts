@@ -79,6 +79,14 @@ export interface SnapshotDeps {
   readonly recover: (rootId: string) => Promise<Swarm | undefined>
   /** Session-log facts: live activity, goals, and a rebuilt board. */
   readonly facts: SessionFacts
+  /**
+   * Serialized size the body is cut to fit, in bytes.
+   *
+   * Defaults to {@link BODY_BUDGET_BYTES}. A test supplies a small one so the
+   * ladder's later rungs are reachable: with the configured caps a maximal
+   * window is cut while it is still dropping posts, never after.
+   */
+  readonly bodyBudget?: number
 }
 
 /** Session-log facts one view uses, keyed by session id. */
@@ -224,7 +232,7 @@ export async function readSnapshot(
     textChars: query.textChars,
     briefChars: query.briefChars,
     boardLimit: runtime.config.boardLimit,
-  })
+  }, deps.bodyBudget ?? BODY_BUDGET_BYTES)
   return {
     v: 1,
     generatedAt,
@@ -288,26 +296,32 @@ interface Fitted {
 /**
  * Build the view, cutting it until it fits the response budget.
  *
- * The ladder drops posts first, then per-post text, then briefs; a request that
- * already fits is returned untouched and reports no trim.
+ * The ladder halves the post window down to one, then shortens the text of the
+ * post it kept, then the briefs, and drops that last post only when even the
+ * shortest text cannot fit; a request that already fits is returned untouched
+ * and reports no trim.
  */
 function fitBudget(
   swarm: Swarm,
   report: StatusReport,
   facts: ViewFacts,
   requested: SwarmViewOptions,
+  budget: number,
 ): Fitted {
   let options = requested
   let view = buildSwarmView(swarm, report, options, facts)
   const fullWindow = view.posts.length
-  for (let step = 0; step < 32 && byteSize(view) > BODY_BUDGET_BYTES; step += 1) {
-    if (options.posts > 0) options = { ...options, posts: Math.floor(options.posts / 2) }
-    // Post text cannot shrink a window that holds no post: the rung would lower
-    // the reported bound without changing one byte of the body.
-    else if (view.posts.length > 0 && options.textChars > 100) {
+  for (let step = 0; step < 32 && byteSize(view) > budget; step += 1) {
+    if (options.posts > 1) options = { ...options, posts: Math.floor(options.posts / 2) }
+    // One post is kept while its text can still be shortened: a window of one
+    // clipped post says more than an empty board does. Post text cannot shrink
+    // a window that holds no post, so the rung needs the post to be there.
+    else if (options.posts > 0 && options.textChars > 100) {
       options = { ...options, textChars: Math.floor(options.textChars / 2) }
     }
     else if (options.briefChars > 80) options = { ...options, briefChars: Math.floor(options.briefChars / 2) }
+    // Last resort: even a floor-length post cannot fit, so the window goes.
+    else if (options.posts > 0) options = { ...options, posts: 0 }
     else break
     view = buildSwarmView(swarm, report, options, facts)
   }
