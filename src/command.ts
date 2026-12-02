@@ -41,7 +41,9 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       const request = rawInput.trim()
 
       if (request === '' || request === 'help') {
-        return { kind: 'success', text: usage(runtime, runtime.store.forCoordinator(agent.id)) }
+        // The same resolution `status` and `stop` use: a board restored from
+        // disk belongs to this conversation even when the store lost it.
+        return { kind: 'success', text: usage(runtime, await resolveSwarm(runtime, agent)) }
       }
       if (request === 'status') {
         const swarm = await resolveSwarm(runtime, agent)

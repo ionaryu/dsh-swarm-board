@@ -101,6 +101,32 @@ describe('ensureStyles', () => {
     expect(sheet).toMatch(/\.sbx_cardBar > \* \{[^}]*min-width: 0;/)
   })
 
+  it('paints the states the vendored graph only marks', () => {
+    const doc = installDocument()
+    ensureStyles()
+    const sheet = doc.nodes.find(node => node.textContent.includes('.sbx_node'))?.textContent ?? ''
+    // The selected card is ringed, never faded like a settled one.
+    expect(sheet).toMatch(/\.sb-hiveScroll \.sbx_node\[data-selected='true'\] \{[^}]*box-shadow:/)
+    expect(sheet).not.toMatch(/data-selected='true'\] \{[^}]*opacity:/)
+    // Hover dimming, the newest and failed edges, and the state dot's tones have
+    // rules at all: the vendored sheet marks each of them and paints nothing.
+    expect(sheet).toMatch(/\.sbx_edges g\[data-dim='true'\]/)
+    expect(sheet).toMatch(/\.sbx_edge\[data-newest='true'\]/)
+    expect(sheet).toMatch(/\.sbx_edge\[data-error='true'\]/)
+    expect(sheet).toMatch(/\.sbx_barDot\[data-tone='running'\]/)
+  })
+
+  it('keeps one .sb-card rule, so the overview cards stay in the flow', () => {
+    const doc = installDocument()
+    ensureStyles()
+    const sheet = doc.nodes.find(node => node.textContent.includes('.sb-panel'))?.textContent ?? ''
+    // A second `.sb-card` block left over from the old hive canvas used to
+    // override the base rule with `position: absolute`, stacking every card.
+    const rules = sheet.match(/\.sb-card \{[^}]*\}/g) ?? []
+    expect(rules).toHaveLength(1)
+    expect(rules[0]).not.toContain('position: absolute')
+  })
+
   it('is idempotent, so a reload cannot duplicate the sheets', () => {
     const doc = installDocument()
     ensureStyles()

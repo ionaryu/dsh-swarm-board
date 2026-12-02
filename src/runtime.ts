@@ -133,20 +133,26 @@ export function requireAgent(exec: ToolRunContext): Agent {
  * @throws when this conversation has no open swarm, or when the caller is a member.
  */
 export async function requireCoordinator(runtime: SwarmRuntime, agent: Agent): Promise<Swarm> {
-  const known = runtime.store.forCoordinator(agent.id) ?? await restoreSwarm(runtime, agent.id)
+  const known = runtime.store.forCoordinator(agent.id)
   if (known !== undefined) {
     if (known.closed) throw stoppedError()
     return known
   }
+  // A board is restorable through a member's session too, so a restore answers
+  // this call only when this session is the coordinator the board names.
+  const restored = await restoreSwarm(runtime, agent.id)
+  if (restored !== undefined) {
+    if (restored.coordinatorId === agent.id) {
+      if (restored.closed) throw stoppedError()
+      return restored
+    }
+    const member = memberOf(restored, agent.id)
+    if (member !== undefined) throw memberCoordinatorError(member)
+  }
   const own = rootSwarm(runtime, agent)
   if (own !== undefined) {
     const member = memberOf(own, agent.id)
-    if (member !== undefined) {
-      if (member.state === 'killed') throw removedError(member.name)
-      throw new Error(
-        `this session is @${member.name}, a member of the swarm, not its coordinator; only the coordinator adds or removes members`,
-      )
-    }
+    if (member !== undefined) throw memberCoordinatorError(member)
     if (own.closed) throw stoppedError()
     throw new Error(
       'this session runs in the swarm\'s subagent tree but is not a member of its swarm; only the coordinator adds or removes members',
@@ -154,7 +160,10 @@ export async function requireCoordinator(runtime: SwarmRuntime, agent: Agent): P
   }
   const recovered = await recoverSwarm(runtime, agent)
   if (recovered !== undefined) {
-    if (recovered.name === COORDINATOR_NAME) return recovered.swarm
+    if (recovered.name === COORDINATOR_NAME) {
+      if (recovered.swarm.closed) throw stoppedError()
+      return recovered.swarm
+    }
     throw new Error(
       `this session is @${recovered.name}, a member of the swarm, not its coordinator; only the coordinator adds or removes members`,
     )
@@ -169,8 +178,12 @@ export async function requireCoordinator(runtime: SwarmRuntime, agent: Agent): P
  * @returns the swarm, or undefined when this conversation has none.
  */
 export async function resolveSwarm(runtime: SwarmRuntime, agent: Agent): Promise<Swarm | undefined> {
-  const known = runtime.store.forCoordinator(agent.id) ?? await restoreSwarm(runtime, agent.id)
+  const known = runtime.store.forCoordinator(agent.id)
   if (known !== undefined) return known
+  const restored = await restoreSwarm(runtime, agent.id)
+  // A member can restore the board and still owns nothing: `/swarm stop` must
+  // not end a swarm from a member's side of the tree.
+  if (restored !== undefined) return restored.coordinatorId === agent.id ? restored : undefined
   const recovered = await recoverSwarm(runtime, agent)
   return recovered !== undefined && recovered.name === COORDINATOR_NAME ? recovered.swarm : undefined
 }
@@ -330,13 +343,21 @@ export async function restoreSwarm(runtime: SwarmRuntime, sessionId: string): Pr
   if (files === undefined) return undefined
   const record = await files.loadForSession(sessionId)
   if (record === undefined) return undefined
+  const coordinatorId = record.swarm.coordinatorId
+  // The read awaits, so another call may have restored this board in the
+  // meantime. Joining that record keeps one coordinator owning one swarm: a
+  // second `store.restore` would overwrite `byCoordinator` while the first
+  // swarm stayed indexed by its members' sessions.
+  const concurrent = runtime.store.forCoordinator(coordinatorId)
+  if (concurrent !== undefined) return concurrent
   const swarm = runtime.store.restore({
+    coordinatorId,
     title: record.swarm.title,
     task: record.swarm.task,
-    coordinatorId: sessionId,
     provider: record.swarm.provider,
     createdAt: record.swarm.createdAt,
     closed: record.swarm.closed,
+    droppedPosts: record.swarm.dropped,
     members: record.swarm.members.map(member => ({
       name: member.name,
       role: member.role,
@@ -693,6 +714,18 @@ function removedError(name: string): Error {
   return new Error(
     `@${name} was removed from the swarm: it can no longer use swarm tools, mentions of it fail, and its name stays `
     + 'taken. If the removal could not confirm the stop, its session may still be running.',
+  )
+}
+
+/**
+ * The error a member's session reports when it asks to coordinate.
+ * @param member - the member this session runs.
+ * @returns the error to throw.
+ */
+function memberCoordinatorError(member: SwarmMember): Error {
+  if (member.state === 'killed') return removedError(member.name)
+  return new Error(
+    `this session is @${member.name}, a member of the swarm, not its coordinator; only the coordinator adds or removes members`,
   )
 }
 

@@ -156,8 +156,10 @@ async function handleStop(
     sendJson(response, 403, { ok: false, error: 'cross-origin request refused' })
     return
   }
-  const contentType = header(request, 'content-type')?.toLowerCase() ?? ''
-  if (!contentType.startsWith('application/json')) {
+  // The media type alone: `application/json` is what a cross-site form cannot
+  // claim, and a parameter (`; charset=utf-8`) does not change the answer.
+  const mediaType = (header(request, 'content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+  if (mediaType !== 'application/json') {
     sendJson(response, 415, { ok: false, error: 'content-type must be application/json' })
     return
   }
@@ -232,7 +234,14 @@ function header(request: IncomingMessage, name: string): string | undefined {
  * @returns true when the request is same-origin.
  */
 function sameOrigin(request: IncomingMessage): boolean {
-  if (header(request, 'sec-fetch-site') === 'same-origin') return true
+  const site = header(request, 'sec-fetch-site')
+  if (site !== undefined) {
+    // The browser's own statement, which a page cannot forge, is the answer.
+    // A `same-site` request is another origin on the same site (another port,
+    // or the same host under another scheme), and its `Origin` host can match
+    // this server's `Host`; falling through would accept it.
+    return site.trim().toLowerCase() === 'same-origin'
+  }
   const origin = header(request, 'origin')
   const host = header(request, 'host')
   if (origin === undefined || host === undefined) return false

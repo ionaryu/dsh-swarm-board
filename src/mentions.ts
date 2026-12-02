@@ -47,8 +47,14 @@ const RESERVED = new Set(RESERVED_NAMES)
  */
 const MEMBER_NAME = /^[a-z][a-z0-9-]{0,31}$/
 
-/** `@name` after a boundary that is not a word character, `@`, or a dot. */
-const MENTION = /(?<![\w@.])@([A-Za-z0-9][A-Za-z0-9._-]*)/g
+/**
+ * `@name` after a boundary that is not a word character, `@`, or a dot.
+ *
+ * The name is the member-name alphabet: a trailing `.` belongs to the sentence
+ * around the mention, not to the name, so "handing off to @lead." resolves
+ * `lead` instead of the non-member `lead.`.
+ */
+const MENTION = /(?<![\w@.])@([A-Za-z0-9][A-Za-z0-9_-]*)/g
 
 /**
  * List the names mentioned in a post, lowercased and in first-mention order.
@@ -132,7 +138,12 @@ export function resolveRecipients(input: RecipientInput): RecipientResolution {
     }
     if (name === 'all' || name === 'everyone') {
       add(COORDINATOR_NAME)
-      for (const member of input.members) addMember(member)
+      // A group token reaches the live members and says nothing about the
+      // removed ones: reporting every removal on every `@all` post would be
+      // noise the author did not ask for.
+      for (const member of input.members) {
+        if (member.state !== 'killed') add(member.name)
+      }
       continue
     }
     const group = name === 'workers'
@@ -140,7 +151,7 @@ export function resolveRecipients(input: RecipientInput): RecipientResolution {
       : name === 'verifiers' ? 'verifier' : name === 'monitors' ? 'monitor' : undefined
     if (group !== undefined) {
       for (const member of input.members) {
-        if (member.role === group) addMember(member)
+        if (member.role === group && member.state !== 'killed') add(member.name)
       }
       continue
     }

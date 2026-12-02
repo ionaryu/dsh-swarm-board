@@ -50,7 +50,7 @@ export function depthClass(depth: number): string | undefined {
  * @returns the class the stylesheet paints that state with.
  */
 export function dotClass(): string {
-  return cx(styles.barDot, 'sbx-stateDot')
+  return cx(styles.barDot)
 }
 
 /** The top segment: the node's identity. */
@@ -98,11 +98,14 @@ export function CardBar(props: {
   children?: ReactNode
 }): ReactNode {
   const { state, verb, detail } = props
+  // The vendored sheet sweeps a highlight across a running card's bar, keyed on
+  // this flag; nothing set it before, so the sweep never played.
+  const running = props.running === true || state === 'running'
   return (
-    <span className={styles.cardBar} data-state={state}>
+    <span className={styles.cardBar} data-state={state} data-running={running ? 'true' : undefined}>
       {props.children ?? (
         <>
-          <span className={dotClass()} aria-hidden="true" />
+          <span className={dotClass()} data-tone={dotTone(state)} aria-hidden="true" />
           <span className={styles.barState}>{verb}</span>
           {detail !== undefined && detail !== '' && (
             <span className={styles.barActivity} title={detail}> · {detail}</span>

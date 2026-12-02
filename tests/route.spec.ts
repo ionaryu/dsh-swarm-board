@@ -204,6 +204,18 @@ describe('POST /stop', () => {
       headers: { host: '127.0.0.1:8080', origin: 'http://127.0.0.1:8080', 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 'nobody' }),
     })).status).toBe(404)
+    // `same-site` is another origin on the same site (another port, or the same
+    // host under another scheme): its Origin host can equal the Host header, so
+    // the browser's own statement has to be the answer when it is present.
+    expect((await postStop(built, {
+      headers: {
+        host: '127.0.0.1:8080',
+        origin: 'http://127.0.0.1:8080',
+        'sec-fetch-site': 'same-site',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ sessionId: 'nobody' }),
+    })).status).toBe(403)
   })
 
   it('requires a JSON content type and a bounded JSON body', async () => {
@@ -214,6 +226,16 @@ describe('POST /stop', () => {
       body: JSON.stringify({ sessionId: 'coordinator' }),
     })
     expect(plain.status).toBe(415)
+    // The media type is what matters; a charset parameter does not change it.
+    const parameterised = await postStop(built, {
+      headers: {
+        host: '127.0.0.1:8080',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({ sessionId: 'nobody' }),
+    })
+    expect(parameterised.status).toBe(404)
     const broken = await postStop(built, { body: 'not json' })
     expect(broken.status).toBe(400)
     expect(broken.body).toEqual({ ok: false, error: 'invalid JSON body' })

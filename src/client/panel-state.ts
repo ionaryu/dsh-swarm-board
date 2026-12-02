@@ -31,10 +31,18 @@ export function mergeOutcome(previous: PanelState, outcome: SnapshotOutcome): Pa
     case 'auth':
       return { kind: 'auth' }
     case 'error':
-      return {
-        kind: 'error',
-        message: outcome.message,
-        ...(previous.kind === 'ok' ? { last: previous.value } : {}),
+      {
+        // Whatever body the panel already shows survives every failure, not only
+        // the first one: a second failed poll must not turn an outage into an
+        // empty error screen.
+        const last = previous.kind === 'ok'
+          ? previous.value
+          : previous.kind === 'error' ? previous.last : undefined
+        return {
+          kind: 'error',
+          message: outcome.message,
+          ...(last === undefined ? {} : { last }),
+        }
       }
   }
 }

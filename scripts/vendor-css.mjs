@@ -68,21 +68,24 @@ function prefixClasses(block) {
   const open = block.indexOf('{')
   if (open < 0) return block
   const head = block.slice(0, open)
-  // An at-rule with a nested ruleset (`@media`, `@supports`) is recursed into;
-  // a keyframes body has no class selectors and is left as it is.
-  if (/^\s*@(media|supports|layer|container)/.test(head)) {
-    const inner = block.slice(open + 1, -1)
-    return `${head}{${blocks(inner).map(prefixClasses).join('')}}`
-  }
-  if (/^\s*@/.test(head)) return block
-  // A comment above the rule is prose, not selectors: only the text after the
-  // last comment is rewritten.
+  // A comment above the rule is prose, not selectors: what the block IS and
+  // what gets rewritten both start after the last comment. Reading the head
+  // with its comment attached made `/* note */ @media (...) {}` look like a
+  // class rule, so the media query was copied through unprefixed.
   const commentEnd = head.lastIndexOf('*/')
   const prose = commentEnd < 0 ? '' : head.slice(0, commentEnd + 2)
-  const selector = head.slice(prose.length).replace(/\.(-?[_a-zA-Z][\w-]*)/g, (_match, name) => {
+  const selector = head.slice(prose.length)
+  // An at-rule with a nested ruleset (`@media`, `@supports`) is recursed into;
+  // a keyframes body has no class selectors and is left as it is.
+  if (/^\s*@(media|supports|layer|container)/.test(selector)) {
+    const inner = block.slice(open + 1, -1)
+    return `${prose}${selector}{${blocks(inner).map(prefixClasses).join('')}}`
+  }
+  if (/^\s*@/.test(selector)) return block
+  const rewritten = selector.replace(/\.(-?[_a-zA-Z][\w-]*)/g, (_match, name) => {
     return `.${PREFIX}${name}`
   })
-  return `${prose}${selector}${block.slice(open)}`
+  return `${prose}${rewritten}${block.slice(open)}`
 }
 
 /**

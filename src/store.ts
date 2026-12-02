@@ -113,6 +113,8 @@ export class SwarmStore {
     readonly provider: string
     readonly createdAt: number
     readonly closed: boolean
+    /** Posts the saved board had already dropped; an older file omits it. */
+    readonly droppedPosts?: number
     readonly members: readonly SwarmMember[]
     readonly posts: readonly BoardPost[]
   }): Swarm {
@@ -126,7 +128,7 @@ export class SwarmStore {
       posts: [...input.posts],
       closed: input.closed,
       nextSeq: (input.posts.at(-1)?.seq ?? 0) + 1,
-      droppedPosts: 0,
+      droppedPosts: input.droppedPosts ?? 0,
       recovered: false,
       restored: true,
     }
@@ -136,6 +138,9 @@ export class SwarmStore {
       // A killed member owns no live session, so it must not answer for one.
       if (member.state !== 'killed') this.byMember.set(member.sessionId, swarm)
     }
+    // The limit can have changed while the process was down, and a restored
+    // board must not start out larger than the one the store enforces.
+    this.trim(swarm)
     return swarm
   }
 

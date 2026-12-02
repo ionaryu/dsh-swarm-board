@@ -47,4 +47,13 @@ describe('mergeOutcome', () => {
     const failed: PanelState = { kind: 'error', message: 'network', last: BODY }
     expect(mergeOutcome(failed, { kind: 'ok', value: OTHER })).toEqual({ kind: 'ok', value: OTHER })
   })
+
+  it('keeps the last good body across repeated failures', () => {
+    const first = mergeOutcome({ kind: 'ok', value: BODY }, { kind: 'error', message: 'first' })
+    const second = mergeOutcome(first, { kind: 'error', message: 'second' })
+    // A second failed poll must not blank a board the panel is still showing.
+    expect(second).toEqual({ kind: 'error', message: 'second', last: BODY })
+    expect(mergeOutcome(second, { kind: 'error', message: 'third' }))
+      .toEqual({ kind: 'error', message: 'third', last: BODY })
+  })
 })

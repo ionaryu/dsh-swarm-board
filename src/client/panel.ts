@@ -16,14 +16,14 @@
  * @module dsh-swarm-board/client/panel
  */
 
-import { createElement as h, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react'
-import type { SnapshotPost, SnapshotSwarm } from '../snapshot-types.ts'
+import { createElement as h, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import type { SnapshotSwarm } from '../snapshot-types.ts'
 import { fetchSnapshot, postStop } from './api.ts'
 import type { UseSessions } from './context.ts'
 import { chipLabelKey, statusChip, titleOf } from './format.ts'
 import type { SwarmTranslate } from './locales.ts'
 import { mergeOutcome, type PanelState } from './panel-state.ts'
-import { arrivedSeq, drawnCardIds, newEdgePairs, newParticipants, pollInterval } from './live.ts'
+import { drawnCardIds, newParticipants, pollInterval } from './live.ts'
 import { startPolling } from './poll.ts'
 import { domStorage, mainViewSessionId, readStoredSessionId } from './session.ts'
 import {
@@ -92,19 +92,46 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const [stop, setStop] = useState<StopState>({ kind: 'idle' })
   /** One line under the header after this panel stopped the swarm itself. */
   const [stoppedLine, setStoppedLine] = useState(false)
-  /** Newest post the panel has already shown, for the one-shot flash. */
-  const [seenSeq, setSeenSeq] = useState<number | null>(null)
-  // The board window the panel drew last, so only a genuinely new pair animates.
-  // The holder is state so it survives renders, and is written during render the
-  // way `cadence` is: the value is a record of what is already on screen, not
-  // something a render has to react to.
-  const [drawn] = useState<{ posts: readonly SnapshotPost[] | null, cards: readonly string[] | null }>({
-    posts: null,
-    cards: null,
-  })
+  // The cards the panel drew last, so only a genuinely new participant animates.
+  // The holder is state so it survives renders. It is written during render on
+  // purpose: the browser half's tests render without effects, so an effect would
+  // leave the record empty there, and a lost entrance animation is the only
+  // thing a development-only second render can cost.
+  const [drawn] = useState<{ cards: readonly string[] | null }>({ cards: null })
+  // The stop request in flight, so a conversation switch or an unmount aborts it
+  // and a late answer cannot paint over whatever the panel shows now.
+  const stopRequest = useRef<AbortController | undefined>(undefined)
+  // The conversation this render belongs to, read by an answer that started in
+  // an earlier render. Written during render because the value is a fact about
+  // this render, not something to react to.
+  const scopeRef = useRef<string | undefined>(scoped)
+  scopeRef.current = scoped
+  // The conversation the panel last reset its client state for; the first run
+  // is the mount, not a switch.
+  const resetScope = useRef<string | undefined>(scoped)
   // The poll reads this holder on every schedule, so a running member speeds the
   // loop up without restarting it.
   const cadence = useMemo(() => ({ running: 0 }), [])
+
+  // Everything the panel derives belongs to one conversation: a switch starts
+  // clean, so the previous conversation's stop banner or selection is not shown
+  // as this one's, and the request still in flight is dropped with it.
+  useEffect(() => {
+    if (resetScope.current !== scoped) {
+      resetScope.current = scoped
+      setStop({ kind: 'idle' })
+      setStoppedLine(false)
+      setSelected(null)
+      setHovered(null)
+      setReveal(0)
+      drawn.cards = null
+    }
+    return () => {
+      // A switch and an unmount both end the request this conversation started.
+      stopRequest.current?.abort()
+      stopRequest.current = undefined
+    }
+  }, [scoped])
 
   useEffect(() => {
     // No conversation to ask about yet: wait for the shell to name one rather
@@ -126,9 +153,16 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const retry = (): void => { setAttempt(count => count + 1) }
   const confirmStop = (): void => {
     if (scoped === undefined) return
-    setStop({ kind: 'sending' })
+    const target = scoped
+    stopRequest.current?.abort()
     const controller = new AbortController()
-    void postStop({ sessionId: scoped, signal: controller.signal }).then((outcome) => {
+    stopRequest.current = controller
+    setStop({ kind: 'sending' })
+    void postStop({ sessionId: target, signal: controller.signal }).then((outcome) => {
+      // An answer for a request that was replaced, or for a conversation the
+      // panel has left, must not reach this render's state.
+      if (stopRequest.current !== controller || scopeRef.current !== target) return
+      stopRequest.current = undefined
       if (outcome.kind === 'ok') {
         // The fresh snapshot replaces the polled one without waiting a tick.
         setState({ kind: 'ok', value: outcome.value.snapshot })
@@ -147,24 +181,9 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
   const body = state.kind === 'ok' ? state.value : state.kind === 'error' ? state.last : undefined
   const swarmOf = body?.swarm ?? null
   cadence.running = swarmOf?.counts.members.running ?? 0
-  // The newest post as of this render, and whether it arrived while the panel
-  // was already showing one: that is the edge worth flashing once.
-  const newestSeq = swarmOf === null || swarmOf.posts.length === 0
-    ? null
-    : swarmOf.posts[swarmOf.posts.length - 1]!.seq
-  const flashSeq = arrivedSeq(newestSeq, seenSeq)
-  useEffect(() => {
-    if (newestSeq === null || newestSeq === seenSeq) return
-    setSeenSeq(newestSeq)
-  }, [newestSeq, seenSeq])
-  // Edges draw in only when their pair is new since the board that was on
-  // screen; a repaint of the same board renders every edge settled.
-  const enteringEdges = newEdgePairs(drawn.posts, swarmOf?.posts ?? [])
-  // Cards follow the same rule as the connectors: only a participant that was
-  // not on the canvas before plays the entrance.
+  // Only a participant that was not on the canvas before plays the entrance.
   const cardIds = swarmOf === null ? [] : drawnCardIds(swarmOf, groupOpen)
   const enteringCards = newParticipants(drawn.cards, cardIds)
-  drawn.posts = swarmOf?.posts ?? null
   drawn.cards = cardIds
   const nodes: unknown[] = []
   if (state.kind === 'error' && body !== undefined) {
@@ -213,7 +232,6 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
         },
         members: { query: memberQuery, setQuery: setMemberQuery },
         graph: {
-          entering: enteringEdges,
           enteringCards,
           reveal,
           setReveal,
@@ -223,14 +241,14 @@ export function SwarmPanel(props: SwarmPanelProps): ReactElement {
           setHovered,
           groupOpen,
           toggleGroup: () => { setGroupOpen(open => !open) },
-          flashSeq,
         },
       }),
     )
     if (swarm.unreadable.length > 0) {
       nodes.push(h('p', { className: 'sb-note', key: 'unreadable' }, t('unreadable', { count: swarm.unreadable.length })))
       for (const branch of swarm.unreadable) {
-        nodes.push(h('p', { className: 'sb-note', key: `unreadable-${branch.sessionId}` },
+        // The view dedupes branches by session and reason, so the key must too.
+        nodes.push(h('p', { className: 'sb-note', key: `unreadable-${branch.sessionId}-${branch.reason}` },
           `${branch.path === undefined ? branch.sessionId.slice(0, 8) : `@${branch.path}`} — ${branch.reason}`))
       }
     }
@@ -255,8 +273,6 @@ interface ViewState {
   }
   readonly members: { readonly query: string; readonly setQuery: (query: string) => void }
   readonly graph: {
-    /** Edges whose pair is new in this payload, so only they draw in. */
-    readonly entering: ReadonlySet<string>
     /** Cards whose participant is new in this payload. */
     readonly enteringCards: ReadonlySet<string>
     readonly reveal: number
@@ -267,7 +283,6 @@ interface ViewState {
     readonly setHovered: (id: string | null) => void
     readonly groupOpen: boolean
     readonly toggleGroup: () => void
-    readonly flashSeq: number | null
   }
 }
 
@@ -277,7 +292,7 @@ function view(swarm: SnapshotSwarm, tab: PanelTab, chrome: Chrome, state: ViewSt
     case 'overview': return overviewView(swarm, chrome, state.progressOpen, state.toggleProgress)
     case 'board': return boardView(swarm, chrome, state.board)
     case 'members': return membersView(swarm, chrome, state.members)
-    case 'graph': return graphView(swarm, chrome, state.graph, state.graph.entering, state.graph.enteringCards)
+    case 'graph': return graphView(swarm, chrome, state.graph, state.graph.enteringCards)
   }
 }
 

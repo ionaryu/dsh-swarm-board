@@ -19,6 +19,13 @@ describe('extractMentions', () => {
   it('returns nothing for text without mentions', () => {
     expect(extractMentions('no names here')).toEqual([])
   })
+
+  it('does not read a sentence-ending dot as part of the name', () => {
+    expect(extractMentions('Done here, handing off to @lead.')).toEqual(['lead'])
+    expect(extractMentions('Over to you, @api-tests!')).toEqual(['api-tests'])
+    // A dot after the name is punctuation, not a longer unknown name.
+    expect(resolveRecipients({ members: [member('parser', 'worker')], text: 'ask @parser.' }).unknown).toEqual([])
+  })
 })
 
 describe('memberNameProblem', () => {
@@ -65,5 +72,15 @@ describe('resolveRecipients', () => {
     expect(result.to).toEqual([])
     expect(result.unknown).toEqual(['ghost'])
     expect(result.killed).toEqual(['gone'])
+  })
+
+  it('does not report removed members on every group post', () => {
+    // The author of `@all` did not name the removed member, and a group token
+    // keeps meaning the live membership.
+    for (const text of ['@all', '@everyone', '@workers']) {
+      expect(resolveRecipients({ members, text }).killed).toEqual([])
+    }
+    // Naming it explicitly still reports it.
+    expect(resolveRecipients({ members, text: '@gone' }).killed).toEqual(['gone'])
   })
 })

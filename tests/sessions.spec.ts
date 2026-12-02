@@ -372,6 +372,27 @@ describe('board rebuild', () => {
     ])
   })
 
+  it('keeps a parenthesis inside a delivery reason', async () => {
+    const { query } = fakeQuery({
+      coordinator: {
+        events: [
+          call(0, 'swarm_post', { text: 'go', to: ['parser', 'docs'] }),
+          result(
+            1,
+            0,
+            'Posted #1. Delivered to @parser. Not delivered: @docs (does not accept follow-up input (NOT_CONTINUABLE)).',
+          ),
+        ],
+      },
+    })
+    const posts = await createSessionFacts(runtimeWith(query)).board('coordinator', 50)
+    // The reason is read to its own closing bracket, not cut at the first one.
+    expect(posts?.[0]?.delivery).toEqual([
+      { name: 'parser', outcome: 'delivered' },
+      { name: 'docs', outcome: 'failed', reason: 'does not accept follow-up input (NOT_CONTINUABLE)' },
+    ])
+  })
+
   it('keeps the newest posts up to the board limit and renumbers them', async () => {
     const events: FakeEvent[] = []
     for (let index = 0; index < 6; index += 1) {

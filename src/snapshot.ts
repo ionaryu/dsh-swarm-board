@@ -165,8 +165,9 @@ export function createActivityReader(
 /**
  * Build the recovery reader one route keeps for its own lifetime.
  *
- * A miss is cached too: a conversation without a swarm is polled every couple
- * of seconds and must not read the catalog each time.
+ * A miss is cached: a conversation without a swarm is polled every couple of
+ * seconds and must not read the catalog each time. A success is not cached,
+ * because a recovered swarm is in the store and the store answers first.
  * @param runtime - services, store and configuration.
  * @param ttlMs - how long one answer is reused.
  * @returns the recoverer.
@@ -177,10 +178,17 @@ export function createRecoverer(
 ): (rootId: string) => Promise<Swarm | undefined> {
   const cache = new TtlLruCache<string, Swarm | undefined>(ROUTE_CACHE_LIMIT, ttlMs)
   return async (rootId) => {
+    // The store is the live answer and is never stale: a cached success would
+    // keep reporting a board this process has already replaced (a stopped swarm
+    // whose conversation started another one).
+    const known = runtime.store.forCoordinator(rootId)
+    if (known !== undefined) return known
     const hit = cache.get(rootId)
     if (hit !== undefined) return hit.value
     const swarm = await recoverFromRoot(runtime, rootId)
-    cache.set(rootId, swarm)
+    // Only a miss is cached. A recovered swarm is in the store, so the next
+    // call answers above instead of here.
+    if (swarm === undefined) cache.set(rootId, undefined)
     return swarm
   }
 }
@@ -294,7 +302,11 @@ function fitBudget(
   const fullWindow = view.posts.length
   for (let step = 0; step < 32 && byteSize(view) > BODY_BUDGET_BYTES; step += 1) {
     if (options.posts > 0) options = { ...options, posts: Math.floor(options.posts / 2) }
-    else if (options.textChars > 100) options = { ...options, textChars: Math.floor(options.textChars / 2) }
+    // Post text cannot shrink a window that holds no post: the rung would lower
+    // the reported bound without changing one byte of the body.
+    else if (view.posts.length > 0 && options.textChars > 100) {
+      options = { ...options, textChars: Math.floor(options.textChars / 2) }
+    }
     else if (options.briefChars > 80) options = { ...options, briefChars: Math.floor(options.briefChars / 2) }
     else break
     view = buildSwarmView(swarm, report, options, facts)

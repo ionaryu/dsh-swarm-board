@@ -96,6 +96,36 @@ describe('startPolling', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('sleeps while hidden when a wake subscription exists', async () => {
+    let wake: (() => void) | undefined
+    let visible = false
+    const read = vi.fn(async () => OK)
+    const stop = startPolling({
+      interval: 2_000,
+      read,
+      apply: () => {},
+      visible: () => visible,
+      onVisible: (listener) => {
+        wake = listener
+        return () => { wake = undefined }
+      },
+    })
+    // A hidden document with a wake subscription holds no timer at all.
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(read).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    visible = true
+    wake?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read).toHaveBeenCalledTimes(1)
+    // The cadence is back once the loop is awake.
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('drops an answer that arrives after disposal', async () => {
     let release: ((outcome: SnapshotOutcome) => void) | undefined
     const read = (): Promise<SnapshotOutcome> => new Promise((resolve) => { release = resolve })

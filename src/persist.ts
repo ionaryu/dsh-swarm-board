@@ -11,7 +11,7 @@
  */
 
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { BoardPost, Swarm, SwarmMember } from './types.ts'
 
 /** Format version this build writes and reads; any other is ignored. */
@@ -19,6 +19,9 @@ export const PERSIST_VERSION = 1
 
 /** Milliseconds in one day, for the retention window. */
 const DAY_MS = 86_400_000
+
+/** Distinguishes the temporary files of concurrent writers in one process. */
+let writeCounter = 0
 
 /** One member as the file records it. */
 export interface PersistedMember {
@@ -53,13 +56,38 @@ export interface PersistedSwarm {
   /** When the file was last written, in epoch milliseconds. */
   readonly savedAt: number
   readonly swarm: {
+    /**
+     * The session that coordinates this board.
+     *
+     * A member session looks its board up by membership, so the owner cannot be
+     * inferred from the caller: a file that named the caller would make that
+     * member the coordinator after a restore. Files written before this field
+     * existed are owned by their file name (see {@link StoredRecord}).
+     */
+    readonly coordinatorId: string
     readonly title: string
     readonly task: string
     readonly provider: string
     readonly createdAt: number
     readonly closed: boolean
+    /** Posts the board limit had dropped when this file was written. */
+    readonly dropped: number
     readonly members: readonly PersistedMember[]
     readonly posts: readonly PersistedPost[]
+  }
+}
+
+/**
+ * A record as it may appear on disk.
+ *
+ * `coordinatorId` and `dropped` were added after the first release, so a file
+ * written by an older build lacks them; reading such a file is not corruption,
+ * and the read fills both in before handing the record on.
+ */
+type StoredRecord = Omit<PersistedSwarm, 'swarm'> & {
+  readonly swarm: Omit<PersistedSwarm['swarm'], 'coordinatorId' | 'dropped'> & {
+    readonly coordinatorId?: string
+    readonly dropped?: number
   }
 }
 
@@ -133,6 +161,7 @@ export class SwarmFiles {
       if (!name.endsWith('.json')) continue
       const record = await this.readFile(join(this.options.dir, name))
       if (record === undefined) continue
+      if (record.swarm.coordinatorId === sessionId) return record
       if (record.swarm.members.some(member => member.sessionId === sessionId)) return record
     }
     return undefined
@@ -154,8 +183,16 @@ export class SwarmFiles {
     const next = previous.then(async () => {
       await this.write(path, record)
     })
-    this.chains.set(path, next.catch(() => undefined))
-    await next
+    const settled = next.catch(() => undefined)
+    this.chains.set(path, settled)
+    try {
+      await next
+    } finally {
+      // Only the newest save of a file owns its chain entry: an older save that
+      // finishes later must not delete the queue behind it, and a finished
+      // entry must not stay in the map for the life of the process.
+      if (this.chains.get(path) === settled) this.chains.delete(path)
+    }
   }
 
   /**
@@ -223,13 +260,22 @@ export class SwarmFiles {
       this.options.warn(`${path} uses format ${String(version)}, which this build does not read; it was ignored`)
       return undefined
     }
-    const record = parsed as PersistedSwarm
+    const record = parsed as StoredRecord
     if (!isRecord(record)) {
       this.options.warn(`${path} is not a swarm board, so it was ignored`)
       await this.renameCorrupt(path)
       return undefined
     }
-    return record
+    // A file from before the owner field existed is owned by the coordinator
+    // whose name the file carries; that is the only identity it recorded.
+    return {
+      ...record,
+      swarm: {
+        ...record.swarm,
+        coordinatorId: record.swarm.coordinatorId ?? ownerOf(path),
+        dropped: record.swarm.dropped ?? 0,
+      },
+    }
   }
 
   /**
@@ -239,11 +285,13 @@ export class SwarmFiles {
    * @returns when the rename finished.
    */
   private async write(path: string, record: PersistedSwarm): Promise<void> {
-    const temporary = `${path}.tmp`
+    // A unique temporary name: two hosts sharing one state directory would
+    // otherwise write the same temporary file and corrupt each other's board.
+    const temporary = `${path}.${String(process.pid)}.${String(++writeCounter)}.tmp`
     try {
       await mkdir(this.options.dir, { recursive: true })
       await writeFile(temporary, `${JSON.stringify(record)}\n`, 'utf8')
-      await rename(temporary, path)
+      await renameRetrying(temporary, path)
     } catch (error) {
       this.options.warn(`could not save the swarm board to ${path}`, error)
       try {
@@ -280,11 +328,13 @@ export function recordOf(swarm: Swarm, savedAt: number): PersistedSwarm {
     v: PERSIST_VERSION,
     savedAt,
     swarm: {
+      coordinatorId: swarm.coordinatorId,
       title: swarm.title,
       task: swarm.task,
       provider: swarm.provider,
       createdAt: swarm.createdAt,
       closed: swarm.closed,
+      dropped: swarm.droppedPosts,
       members: [...swarm.members.values()].map(member => ({
         name: member.name,
         role: member.role,
@@ -331,9 +381,11 @@ function postOf(post: BoardPost): PersistedPost {
  * @param record - the parsed value.
  * @returns whether it can be restored.
  */
-function isRecord(record: PersistedSwarm): boolean {
+function isRecord(record: StoredRecord): boolean {
   const swarm = record.swarm
   if (swarm === null || typeof swarm !== 'object') return false
+  if (swarm.coordinatorId !== undefined && typeof swarm.coordinatorId !== 'string') return false
+  if (swarm.dropped !== undefined && typeof swarm.dropped !== 'number') return false
   if (typeof swarm.title !== 'string' || typeof swarm.task !== 'string') return false
   if (typeof swarm.provider !== 'string' || typeof swarm.createdAt !== 'number') return false
   if (typeof swarm.closed !== 'boolean') return false
@@ -347,8 +399,57 @@ function isRecord(record: PersistedSwarm): boolean {
   for (const post of swarm.posts) {
     if (typeof post?.seq !== 'number' || typeof post.from !== 'string' || typeof post.text !== 'string') return false
     if (typeof post.time !== 'number' || !Array.isArray(post.to)) return false
+    if (!post.to.every((name: unknown) => typeof name === 'string')) return false
+    if (post.notice !== undefined && post.notice !== true) return false
+    if (post.delivery === undefined) continue
+    if (!Array.isArray(post.delivery)) return false
+    for (const entry of post.delivery) {
+      if (entry === null || typeof entry !== 'object') return false
+      if (typeof entry.name !== 'string') return false
+      if (entry.outcome !== 'delivered' && entry.outcome !== 'failed') return false
+      if (entry.sessionId !== undefined && typeof entry.sessionId !== 'string') return false
+      if (entry.code !== undefined && typeof entry.code !== 'string') return false
+      if (entry.reason !== undefined && typeof entry.reason !== 'string') return false
+    }
   }
   return true
+}
+
+/**
+ * Rename a temporary file over its destination, riding out a sharing violation.
+ *
+ * Windows refuses a rename while another handle holds the destination open for
+ * reading, which a concurrent `loadForSession` can do; retrying briefly turns
+ * that into the save it would have been a moment later instead of a warning.
+ * @param temporary - the file just written.
+ * @param path - the destination.
+ * @returns when the destination was replaced.
+ */
+async function renameRetrying(temporary: string, path: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(temporary, path)
+      return
+    } catch (error) {
+      const code = codeOf(error)
+      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
+      if (!retryable || attempt >= 2) throw error
+      await new Promise<void>((resolve) => { setTimeout(resolve, 10 * (attempt + 1)) })
+    }
+  }
+}
+
+/**
+ * The coordinator a file is named after.
+ *
+ * Only legacy files need this: the file name is a sanitized session id, which
+ * is exact for the ids the host issues.
+ * @param path - the file's path.
+ * @returns the owner the file name records.
+ */
+function ownerOf(path: string): string {
+  const name = basename(path)
+  return name.endsWith('.json') ? name.slice(0, -'.json'.length) : name
 }
 
 /**

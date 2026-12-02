@@ -130,6 +130,10 @@ export function edgePath(from: GraphBox, to: GraphBox): string {
 
 /**
  * Draw one edge.
+ *
+ * A pair that carried several posts is drawn heavier: the weight travels as an
+ * inline `stroke-width` (a presentation attribute would lose to the vendored
+ * `.edge` rule), and a count is something CSS cannot express.
  * @param edge - the drawn edge.
  * @returns the SVG path element.
  */
@@ -142,6 +146,7 @@ function EdgeShape(edge: DrawnEdge): ReactNode {
       data-newest={edge.newest ? 'true' : undefined}
       data-error={edge.failed ? 'true' : undefined}
       data-weight={edge.count >= 2 ? String(edge.count) : undefined}
+      style={edge.count >= 2 ? { strokeWidth: Math.min(3, 1.5 + (edge.count - 1) * 0.5) } : undefined}
       d={edge.path}
       fill="none"
     >
@@ -172,7 +177,6 @@ function NodeCard(node: TasksNode, props: TasksGraphProps, box: GraphBox): React
         styles.node,
         node.kind === 'fold' && styles.nodeFold,
         agent?.state === 'running' && styles.nodeCurrent,
-        props.selected === node.id && styles.nodeSettled,
       )}
       data-node={node.id}
       data-kind={node.kind}
@@ -218,17 +222,13 @@ function NodeCard(node: TasksNode, props: TasksGraphProps, box: GraphBox): React
       <CardBar state={agent?.state ?? 'idle'} verb={status.verb} detail={status.detail}>
         {node.kind === 'fold'
           ? (
-            <button
-              type="button"
-              className="sb-foldAction"
-              onClick={(event: { stopPropagation?: () => void }) => {
-                event.stopPropagation?.()
-                props.onToggleFold()
-              }}
-            >
+            // The card is the control (role="button", tabIndex, aria-expanded),
+            // so the action row is its label, not a second interactive element
+            // nested inside it: a button there would take the focus twice.
+            <span className="sb-foldAction">
               <span className="sb-foldLabel">{props.expanded ? props.collapseLabel : props.expandLabel}</span>
               <span className="sb-foldChevron" aria-hidden="true">{props.expanded ? '▴' : '▾'}</span>
-            </button>
+            </span>
             )
           : undefined}
       </CardBar>
@@ -250,8 +250,14 @@ export function TasksGraph(props: TasksGraphProps): ReactNode {
   useEffect(() => {
     const node = canvasRef.current
     if (node === null || typeof ResizeObserver === 'undefined') return
+    let last: { readonly width: number, readonly height: number } | undefined
     const apply = (width: number, height: number): void => {
-      setMeasured({ width: Math.round(width), height: Math.round(height) })
+      const next = { width: Math.round(width), height: Math.round(height) }
+      // The observer fires on every layout pass; re-measuring the same box must
+      // not schedule a render whose only input is unchanged.
+      if (last !== undefined && last.width === next.width && last.height === next.height) return
+      last = next
+      setMeasured(next)
     }
     const observer = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect

@@ -510,167 +510,6 @@ const CSS = `
 .sb-hiveScroll .sbx_canvas {
   min-height: 100%;
 }
-.sb-hiveCanvas {
-  position: relative;
-  border-radius: var(--sb-radius);
-  background-color: var(--dsw-alias-bg-layer-1);
-  background-image: radial-gradient(var(--dsw-alias-border-l2) 1px, transparent 1px);
-  background-size: 16px 16px;
-  background-position: 0 0;
-}
-.sb-hiveEdges {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.sb-hiveEdge {
-  stroke: var(--sb-edge-accent);
-  stroke-linecap: round;
-  /* Round dots: a zero-length dash with a round cap, at a six-unit pitch. */
-  stroke-dasharray: 0 6;
-  stroke-dashoffset: 0;
-  fill: none;
-}
-.sb-hiveEdge[data-tone='back'] { stroke: var(--sb-edge-back); }
-.sb-hiveEdge[data-tone='peer'] { stroke: var(--sb-edge-peer); }
-.sb-hiveEdge[data-tone='warn'] { stroke: var(--sb-edge-warn); }
-.sb-hiveEdge[data-tone='grey'] { stroke: var(--sb-edge-grey); }
-.sb-hiveEdge[data-animated='true'] {
-  stroke-dasharray: 0 7;
-  animation: sb-flow 1.4s linear infinite;
-}
-.sb-hiveEdgeHit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
-.sb-hiveEdgeGroup { transition: opacity 120ms ease; pointer-events: stroke; }
-/* Hover and focus dim on the group, so the contract's own opacity stays. */
-.sb-hiveEdgeGroup[data-dim='true'] { opacity: 0.22; }
-.sb-hiveEdgeGroup[data-hovered='true'] { opacity: 1; }
-.sb-hiveEdgeGroup[data-hovered='true'] .sb-hiveEdge { stroke-width: 2; }
-.sb-hiveEdgeGroup:focus-visible { outline: none; }
-.sb-hiveEdgeGroup[data-enter='true'] .sb-hiveEdge:not([data-animated='true']) {
-  animation: sb-draw 380ms ease-out;
-}
-.sb-hiveSeq {
-  fill: var(--dsw-alias-label-secondary);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-/* One card. */
-.sb-card {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-sizing: border-box;
-  padding: 14px 16px 12px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 14px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-family);
-  cursor: pointer;
-  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
-}
-.sb-card[data-kind='coordinator'], .sb-card[data-kind='member'] { cursor: pointer; }
-.sb-card[data-kind='coordinator'] { cursor: default; }
-.sb-card[data-state='running'] {
-  border: 2px solid var(--sb-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-accent) 14%, transparent);
-}
-.sb-card[data-kind='group'], .sb-card[data-state='waiting'] { border-style: dashed; }
-.sb-card[data-kind='coordinator'] { border-style: solid; }
-.sb-card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent); }
-.sb-card[data-selected='true'] { box-shadow: 0 0 0 2px var(--sb-accent); }
-.sb-card:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 2px; }
-.sb-cardChip {
-  align-self: flex-start;
-  padding: 2px 8px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-.sb-cardTitle {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.sb-cardBody {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.4;
-  color: var(--dsw-alias-label-tertiary);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.sb-cardRule {
-  height: 1px;
-  margin: 2px -16px 0;
-  background: var(--dsw-alias-border-l1);
-}
-.sb-cardStatus {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 15px;
-  line-height: 20px;
-  color: var(--sb-accent);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sb-cardDot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 2px solid currentColor;
-}
-.sb-cardStatus[data-tone='running'] .sb-cardDot {
-  background: var(--dsw-alias-state-success-primary);
-  border-color: var(--dsw-alias-state-success-primary);
-  animation: sb-pulse 1.8s ease-in-out infinite;
-}
-.sb-cardStatus[data-tone='idle'] { color: var(--dsw-alias-label-tertiary); }
-.sb-cardStatus[data-tone='waiting'] { color: var(--dsw-alias-label-tertiary); }
-.sb-cardStatus[data-tone='stopped'] { color: var(--dsw-alias-label-tertiary); }
-.sb-cardVerb { flex: none; font-weight: 500; }
-.sb-cardDetail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsw-alias-label-secondary); }
-.sb-cardFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 15px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-secondary);
-}
-.sb-cardChevron { color: var(--dsw-alias-label-tertiary); }
-/* Motion: cards enter only when their participant is new. */
-.sb-card[data-enter='true'] { animation: sb-card-in 220ms ease-out both; }
-@keyframes sb-card-in {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sb-card, .sb-card[data-enter='true'] { animation: none; transition: none; }
-  .sb-cardStatus[data-tone='running'] .sb-cardDot, .sb-card[data-enter='true'] { animation: none; }
-  .sb-hiveEdge, .sb-hiveEdge[data-animated='true'], .sb-hiveEdgeGroup[data-enter='true'] .sb-hiveEdge, .sb-liveDotPulse { animation: none; }
-  .sb-card:hover { transform: none; }
-}
 .sb-ticker {
   margin: 0;
   font-size: 11px;
@@ -683,18 +522,13 @@ const CSS = `
 .sb-ticker[data-kind='running'] { color: var(--dsw-alias-label-secondary); }
 .sb-hiveCollapse { align-self: flex-start; }
 .sb-liveDotPulse { animation: sb-dot 1.6s ease-in-out infinite; }
-/* Motion: entrance, edge draw-in, newest flow, one-shot flash. */
-.sb-hiveEdgeGroup[data-flash='true'] { animation: sb-flash 700ms ease-out 1; }
-  to { opacity: 1; transform: scale(1); }
+/* Motion: the pulsing dot is decoration; the state word carries the meaning. */
+@media (prefers-reduced-motion: reduce) {
+  .sb-liveDotPulse { animation: none; }
 }
 @keyframes sb-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
-}
-@keyframes sb-flash {
-  0% { opacity: 0.35; }
-  35% { opacity: 1; }
-  100% { opacity: 0.7; }
 }
 
 .sb-hiveSelection {
@@ -710,21 +544,6 @@ const CSS = `
 .sb-hiveSelectionWho { display: flex; flex-direction: column; min-width: 0; }
 .sb-hiveSelection .sb-iconButton { margin-left: auto; }
 .sb-openSession { align-self: flex-start; }
-@keyframes sb-pulse {
-  0%, 100% { stroke-opacity: 0.45; }
-  50% { stroke-opacity: 1; }
-}
-@keyframes sb-flow { to { stroke-dashoffset: -11; } }
-@keyframes sb-draw {
-  from {
-    stroke-dasharray: var(--sb-edge-len) var(--sb-edge-len);
-    stroke-dashoffset: var(--sb-edge-len);
-  }
-  to {
-    stroke-dasharray: var(--sb-edge-len) var(--sb-edge-len);
-    stroke-dashoffset: 0;
-  }
-}
 .sb-button {
   flex: none;
   height: 30px;
@@ -779,6 +598,43 @@ const CSS = `
     animation: none;
     opacity: 1;
   }
+}
+
+/* ── The vendored graph's state hooks ───────────────────────────────────────
+   The vendored components mark these states with attributes, but their sheet
+   ships no rule for them: the selected card, the hover dimming, the newest and
+   failed edges, the traffic weight and the state dot all arrive unstyled. */
+.sb-hiveScroll .sbx_node[data-selected='true'] {
+  border-color: var(--sb-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sb-accent) 45%, transparent);
+}
+/* A dimmed edge steps back; it must stay visible as the hierarchy it draws. */
+.sbx_edges g { transition: opacity 120ms ease; }
+.sbx_edges g[data-dim='true'] { opacity: 0.2; }
+.sbx_edge[data-newest='true'] {
+  stroke: var(--sb-accent);
+  stroke-width: 2;
+}
+.sbx_edge[data-error='true'] {
+  stroke: var(--dsw-alias-state-error-primary);
+  stroke-dasharray: 4 3;
+}
+/* The state dot: the vendored bar reserves the cell but paints nothing in it. */
+.sbx_barDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-caption);
+}
+.sbx_barDot[data-tone='running'] {
+  background: var(--dsw-alias-state-success-primary);
+  animation: sb-dot 1.8s ease-in-out infinite;
+}
+.sbx_barDot[data-tone='done'] { background: var(--dsw-alias-state-business-primary); }
+.sbx_barDot[data-tone='error'] { background: var(--dsw-alias-state-error-primary); }
+@media (prefers-reduced-motion: reduce) {
+  .sbx_edges g { transition: none; }
+  .sbx_barDot[data-tone='running'] { animation: none; }
 }
 `
 

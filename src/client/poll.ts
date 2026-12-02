@@ -28,7 +28,10 @@ export interface PollOptions {
   readonly read: (signal: AbortSignal) => Promise<SnapshotOutcome>
   /** Receives every read that completes while the loop is running. */
   readonly apply: (outcome: SnapshotOutcome) => void
-  /** Whether reads may run now; a hidden document skips them but keeps the loop alive. */
+  /**
+   * Whether reads may run now. A hidden document skips them; with a wake
+   * subscription the loop sleeps until it is woken, otherwise it keeps ticking.
+   */
   readonly visible?: () => boolean
   /** Subscribe to a wake signal (the document becoming visible); returns its unsubscribe. */
   readonly onVisible?: (wake: () => void) => () => void
@@ -69,8 +72,10 @@ export function startPolling(options: PollOptions): () => void {
   const tick = async (): Promise<void> => {
     if (stopped) return
     if (!visible()) {
-      // A hidden document keeps its cadence but touches neither the network nor the panel.
-      schedule(delay())
+      // With a wake subscription the loop can sleep: the subscription restarts
+      // it when the document becomes visible again. Without one, keeping the
+      // cadence is the only way back.
+      if (options.onVisible === undefined) schedule(delay())
       return
     }
     const mine = ++generation

@@ -75,4 +75,23 @@ describe('SwarmStore', () => {
     expect(store.forCoordinator('c1')).toBe(replacement)
     expect(store.forCoordinator('c2')).toBe(second)
   })
+
+  it('applies the current board limit and keeps the dropped count on restore', () => {
+    const store = new SwarmStore({ boardLimit: 2, now: () => 1 })
+    const restored = store.restore({
+      title: 't',
+      task: 'task',
+      coordinatorId: 'coordinator',
+      provider: 'spawn',
+      createdAt: 1,
+      closed: false,
+      droppedPosts: 4,
+      members: [],
+      posts: [5, 6, 7].map(seq => ({ seq, from: 'lead', to: [], text: `post ${String(seq)}`, time: seq, delivery: [] })),
+    })
+    // A board saved under a larger limit must not restore above this one's.
+    expect(restored.posts.map(post => post.seq)).toEqual([6, 7])
+    expect(restored.droppedPosts).toBe(5)
+    expect(store.span(restored)).toEqual({ first: 6, last: 7, written: 7, dropped: 5 })
+  })
 })

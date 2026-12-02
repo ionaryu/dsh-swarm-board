@@ -57,6 +57,28 @@ const textOutput: ToolDefinition['output'] = {
 }
 
 /**
+ * Names a swarm is currently starting.
+ *
+ * A member joins the swarm only when its activation resolves, so the membership
+ * index cannot see an add that is still awaiting one. Kept per swarm, and
+ * released by the call that reserved the name.
+ */
+const PENDING_NAMES = new WeakMap<Swarm, Set<string>>()
+
+/**
+ * The names one swarm is currently starting.
+ * @param swarm - the swarm to inspect.
+ * @returns its live reservation set, created on first use.
+ */
+function pendingNamesOf(swarm: Swarm): Set<string> {
+  const existing = PENDING_NAMES.get(swarm)
+  if (existing !== undefined) return existing
+  const created = new Set<string>()
+  PENDING_NAMES.set(swarm, created)
+  return created
+}
+
+/**
  * Build the tools this plugin registers.
  * @param runtime - services, store, and configuration.
  * @returns the tool definitions, in registration order.
@@ -119,86 +141,97 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       const providerIssue = providerProblem(runtime, swarm.provider)
       if (providerIssue !== undefined) throw new Error(`cannot add a member: ${providerIssue}`)
 
-      if (swarm.members.has(name)) {
-        throw new Error(`@${name} is already a member of this swarm; pick another name`)
-      }
-      if ((await takenNames(runtime, swarm)).has(name)) {
-        throw new Error(
-          `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here. `
-          + 'That catalog is append-only, so removing a member never frees its name; use a different name.',
-        )
-      }
-      const live = liveMembers(swarm)
-      if (live.length >= runtime.config.maxMembers) {
-        throw new Error(`this swarm already has ${live.length} live members (maxMembers); remove one before adding another`)
-      }
-      const capacity = capacityOf(runtime, agent)
-      if (capacity !== undefined && capacity.running >= capacity.limit) {
-        throw new Error(`every subagent slot is busy (${capacity.running}/${capacity.limit}); wait for a member to settle before adding another`)
-      }
+      // A name is a member only after its activation resolves, and a model that
+      // asks for two members in one turn calls this tool twice before either
+      // resolves. The reservation makes the second call see the first one, so
+      // the name check and the member limit cannot both be passed twice.
+      const pending = pendingNamesOf(swarm)
+      if (pending.has(name)) throw new Error(`@${name} is already being added right now; wait for it to start`)
+      pending.add(name)
+      try {
+        if (swarm.members.has(name)) {
+          throw new Error(`@${name} is already a member of this swarm; pick another name`)
+        }
+        if ((await takenNames(runtime, swarm)).has(name)) {
+          throw new Error(
+            `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here. `
+            + 'That catalog is append-only, so removing a member never frees its name; use a different name.',
+          )
+        }
+        const live = liveMembers(swarm)
+        if (live.length + pending.size > runtime.config.maxMembers) {
+          throw new Error(`this swarm already has ${live.length} live members (maxMembers); remove one before adding another`)
+        }
+        const capacity = capacityOf(runtime, agent)
+        if (capacity !== undefined && capacity.running >= capacity.limit) {
+          throw new Error(`every subagent slot is busy (${capacity.running}/${capacity.limit}); wait for a member to settle before adding another`)
+        }
 
-      const agentOptions = childAgentOptions(runtime.config, model)
-      const activation = await runtime.ctx.subagents.startActivation({
-        provider: swarm.provider,
-        label: role,
-        name,
-        parent: agent,
-        signal: exec.signal,
-        delivery: 'parent',
-        prompt: [{
-          type: 'text',
-          text: memberBrief({
-            name,
-            role,
-            title: swarm.title,
-            task: swarm.task,
-            brief,
-            roster: live.map(member => ({ name: member.name, role: member.role })),
-          }),
-        }],
-        ...(agentOptions === undefined ? {} : { agentOptions }),
-        ...(runtime.config.agentPreset === undefined ? {} : { agentPreset: runtime.config.agentPreset }),
-      })
+        const agentOptions = childAgentOptions(runtime.config, model)
+        const activation = await runtime.ctx.subagents.startActivation({
+          provider: swarm.provider,
+          label: role,
+          name,
+          parent: agent,
+          signal: exec.signal,
+          delivery: 'parent',
+          prompt: [{
+            type: 'text',
+            text: memberBrief({
+              name,
+              role,
+              title: swarm.title,
+              task: swarm.task,
+              brief,
+              roster: live.map(member => ({ name: member.name, role: member.role })),
+            }),
+          }],
+          ...(agentOptions === undefined ? {} : { agentOptions }),
+          ...(runtime.config.agentPreset === undefined ? {} : { agentPreset: runtime.config.agentPreset }),
+        })
 
-      const member = {
-        name,
-        role,
-        sessionId: activation.childId,
-        brief,
-        createdAt: runtime.store.now(),
-        state: 'running' as const,
-        run: activation,
-      }
-      runtime.store.addMember(swarm, member)
-      runtime.store.append(swarm, {
-        from: 'swarm',
-        to: [],
-        text: `@${name} joined as ${role}`,
-        time: runtime.store.now(),
-        notice: true,
-      })
-      await persistSwarm(runtime, swarm)
-
-      const settle = (stopReason: string): void => {
-        const current = swarm.members.get(name)
-        if (current === undefined || current.state === 'killed') return
-        current.state = 'waiting'
+        const member = {
+          name,
+          role,
+          sessionId: activation.childId,
+          brief,
+          createdAt: runtime.store.now(),
+          state: 'running' as const,
+          run: activation,
+        }
+        runtime.store.addMember(swarm, member)
         runtime.store.append(swarm, {
           from: 'swarm',
           to: [],
-          text: `@${name} settled (${stopReason})`,
+          text: `@${name} joined as ${role}`,
           time: runtime.store.now(),
           notice: true,
         })
-        // This runs after the tool returned, so the save cannot be awaited here.
-        void persistSwarm(runtime, swarm)
-      }
-      void activation.result.then(
-        result => settle(result.stopReason),
-        (error: unknown) => settle(`error: ${errorText(error)}`),
-      )
+        await persistSwarm(runtime, swarm)
 
-      return `Started @${name} as ${role}. Its first turn is running; you get its completion notice when it settles.`
+        const settle = (stopReason: string): void => {
+          const current = swarm.members.get(name)
+          if (current === undefined || current.state === 'killed') return
+          current.state = 'waiting'
+          runtime.store.append(swarm, {
+            from: 'swarm',
+            to: [],
+            text: `@${name} settled (${stopReason})`,
+            time: runtime.store.now(),
+            notice: true,
+          })
+          // This runs after the tool returned, so the save cannot be awaited here.
+          void persistSwarm(runtime, swarm)
+        }
+        void activation.result.then(
+          result => settle(result.stopReason),
+          (error: unknown) => settle(`error: ${errorText(error)}`),
+        )
+
+        return `Started @${name} as ${role}. Its first turn is running; you get its completion notice when it settles.`
+      } finally {
+        pending.delete(name)
+      }
     },
   }
 }
@@ -276,15 +309,15 @@ function readTool(runtime: SwarmRuntime): ToolDefinition {
       properties: {
         since: {
           type: 'integer',
-          description: 'Only posts with a higher sequence number than this; omit for the whole board.',
+          description: 'Only posts with a higher sequence number than this (0 or more); omit for the whole board.',
         },
         limit: {
           type: 'integer',
-          description: 'Newest posts to return, at most 100. Defaults to 40.',
+          description: 'Newest posts to return, 1-100. Defaults to 40.',
         },
         mentioning: {
           type: 'string',
-          description: 'Only posts this member sent or received.',
+          description: 'Only posts this participant sent or received: a member name, or `lead`.',
         },
       },
     },
@@ -293,8 +326,13 @@ function readTool(runtime: SwarmRuntime): ToolDefinition {
       const { swarm } = await requireMemberSwarm(runtime, requireAgent(exec))
       const input = asRecord(args)
       const since = optionalInteger(input.since, 'since') ?? 0
-      const limit = Math.min(optionalInteger(input.limit, 'limit') ?? 40, 100)
-      const mentioning = optionalText(input.mentioning, 'mentioning', 64)?.replace(/^@/, '')
+      if (since < 0) throw new Error('since must be 0 or more')
+      const requestedLimit = optionalInteger(input.limit, 'limit') ?? 40
+      // `slice(-0)` is `slice(0)` and `slice(5)` after a negative limit would
+      // skip the oldest posts, so a non-positive limit must not reach the slice.
+      if (requestedLimit < 1) throw new Error('limit must be 1 or more')
+      const limit = Math.min(requestedLimit, 100)
+      const mentioning = mentioningOf(input.mentioning)
       const matching = swarm.posts.filter((post) => {
         if (post.seq <= since) return false
         if (mentioning === undefined) return true
@@ -633,6 +671,24 @@ function requiredText(value: unknown, key: string, max: number): string {
 function optionalText(value: unknown, key: string, max: number): string | undefined {
   if (value === undefined || value === null) return undefined
   return requiredText(value, key, max)
+}
+
+/**
+ * Read the `mentioning` filter as the board name it names.
+ *
+ * The filter matches a sender and the recipients a post lists, which are
+ * lowercased board names; a model that writes `@Lead` or `coordinator` means
+ * the same participant as `lead`. A bare `@` filters nothing.
+ * @param value - the supplied value.
+ * @returns the board name, or undefined when no filter was asked for.
+ */
+function mentioningOf(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw new Error('mentioning must be a string')
+  if (value.length > 64) throw new Error('mentioning is longer than 64 characters')
+  const name = value.trim().replace(/^@/, '').trim().toLowerCase()
+  if (name === '') return undefined
+  return name === 'coordinator' ? COORDINATOR_NAME : name
 }
 
 /**

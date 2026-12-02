@@ -41,4 +41,15 @@ describe('vendored stylesheet', () => {
     // No literal palette escaped the transform.
     expect(CSS.match(/#[0-9a-fA-F]{6}\b/g)).toBeNull()
   })
+
+  it('prefixes the classes inside a media query too', () => {
+    // A comment directly above `@media` used to hide the at-rule from the
+    // transformer, so the reduced-motion overrides inside it kept the
+    // reference's unprefixed class names and matched nothing.
+    const media = CSS.slice(CSS.indexOf('@media (prefers-reduced-motion: reduce)'))
+    expect(media).toContain(".sbx_cardBar[data-running='true']")
+    expect(media).toContain('.sbx_node')
+    expect(media).not.toContain('\n.cardBar')
+    expect(media).not.toContain('\n.node {')
+  })
 })

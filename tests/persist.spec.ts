@@ -161,7 +161,51 @@ describe('SwarmFiles', () => {
     await files.save(sampleSwarm(store))
     const record = await files.loadForSession('s-docs')
     expect(record?.swarm.title).toBe('Audit trail')
+    // A member's lookup names the coordinator that owns the board.
+    expect(record?.swarm.coordinatorId).toBe('coord-1')
     expect(await files.loadForSession('s-nobody')).toBeUndefined()
+  })
+
+  it('reads a file from before the owner field as owned by its file name', async () => {
+    const dir = await tempDir()
+    const files = filesIn(dir)
+    // The shape this build wrote before it recorded the owner.
+    const legacy = {
+      v: PERSIST_VERSION,
+      savedAt: 1,
+      swarm: {
+        title: 'Audit trail',
+        task: 'Add an audit trail',
+        provider: 'spawn',
+        createdAt: 10,
+        closed: false,
+        members: [{ name: 'parser', role: 'worker', sessionId: 's-parser', brief: 'Own parser', createdAt: 10, state: 'waiting' }],
+        posts: [{ seq: 1, from: 'lead', to: ['parser'], text: 'kickoff', time: 10, delivery: [] }],
+      },
+    }
+    await writeFile(join(dir, 'coord-9.json'), JSON.stringify(legacy), 'utf8')
+    const record = await files.loadForSession('s-parser')
+    expect(record?.swarm.title).toBe('Audit trail')
+    expect(record?.swarm.coordinatorId).toBe('coord-9')
+    expect(record?.swarm.dropped).toBe(0)
+  })
+
+  it('ignores a board whose delivery record is not a list of outcomes', async () => {
+    const dir = await tempDir()
+    const files = filesIn(dir)
+    const store = newStore()
+    const record = recordOf(sampleSwarm(store), 1)
+    const broken = {
+      ...record,
+      swarm: {
+        ...record.swarm,
+        posts: [{ ...record.swarm.posts[0]!, delivery: 'delivered to parser' }],
+      },
+    }
+    const path = join(dir, 'coord-1.json')
+    await writeFile(path, JSON.stringify(broken), 'utf8')
+    expect(await files.load('coord-1')).toBeUndefined()
+    expect(await readdir(dir)).toContain('coord-1.json.corrupt')
   })
 
   it('prunes old files and keeps recent ones', async () => {
@@ -219,7 +263,11 @@ describe('SwarmFiles', () => {
     const record = recordOf(swarm, 5_000)
     expect(record.savedAt).toBe(5_000)
     expect(Object.keys(record.swarm).sort())
-      .toEqual(['closed', 'createdAt', 'members', 'posts', 'provider', 'task', 'title'])
+      .toEqual(['closed', 'coordinatorId', 'createdAt', 'dropped', 'members', 'posts', 'provider', 'task', 'title'])
+    // The owner travels with the board: a member's lookup must not make the
+    // member the coordinator after a restore.
+    expect(record.swarm.coordinatorId).toBe('coord-1')
+    expect(record.swarm.dropped).toBe(0)
     expect(record.swarm.members[0]).toEqual({
       name: 'parser',
       role: 'worker',

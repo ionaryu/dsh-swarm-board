@@ -87,8 +87,6 @@ export interface GraphState {
   /** The waiting group is expanded into its members. */
   readonly groupOpen: boolean
   readonly toggleGroup: () => void
-  /** A post that arrived while the panel was open, flashed once. */
-  readonly flashSeq: number | null
 }
 
 /** The two Graph bodies. */
@@ -233,7 +231,7 @@ export function overviewView(
       h('div', { className: 'sb-upNext' },
         caption(t('tasksUpNext', { count: progress.next.length })),
         progress.next.length === 0
-          ? h('p', { className: 'sb-muted' }, t('noMatch'))
+          ? h('p', { className: 'sb-muted' }, t('allReported'))
           : h('ul', { className: 'sb-nextRows' }, ...progress.next.map(member => h('li', {
             className: 'sb-nextRow',
             key: `next-${member.name}`,
@@ -252,7 +250,7 @@ export function overviewView(
   nodes.push(h('section', { className: 'sb-section', key: 'threads' },
     h('h3', { className: 'sb-sectionTitle' }, t('threads')),
     threadCards.length === 0
-      ? h('p', { className: 'sb-muted' }, t('noMatch'))
+      ? h('p', { className: 'sb-muted' }, t('noThreads'))
       : h('ul', { className: 'sb-threads' }, ...threadCards.map(thread => h('li', {
         className: 'sb-thread',
         key: `thread-${thread.member.name}`,
@@ -313,7 +311,7 @@ export function boardView(swarm: SnapshotSwarm, chrome: Chrome, state: BoardStat
         placeholder: t('searchPosts'),
         'aria-label': t('searchPosts'),
         value: state.query,
-        onInput: (event: { currentTarget: { value: string } }) => { state.setQuery(event.currentTarget.value) },
+        onChange: (event: { currentTarget: { value: string } }) => { state.setQuery(event.currentTarget.value) },
       }),
       h('button', {
         className: 'sb-iconButton',
@@ -429,12 +427,12 @@ export function membersView(swarm: SnapshotSwarm, chrome: Chrome, state: Members
         t(activityLabelKey(swarm.coordinator.activity))),
     ),
     h('p', { className: 'sb-memberTask' }, t('thisConversation')),
-    h('p', { className: 'sb-memberSub' }, swarm.coordinator.posts.count === 1
-      ? t('postsOne')
-      : t('posts', { count: swarm.coordinator.posts.count })),
   ),
   h('div', { className: 'sb-memberRight' },
-    h('p', { className: 'sb-session', title: swarm.coordinator.sessionId }, t('thisConversation')),
+    // The left column already says which conversation this is; the right column
+    // carries the id, exactly as a member row does.
+    h('p', { className: 'sb-session', title: swarm.coordinator.sessionId },
+      t('session', { id: shortSession(swarm.coordinator.sessionId) })),
     h('p', { className: 'sb-postCount' }, swarm.coordinator.posts.count === 1
       ? t('postsOne')
       : t('posts', { count: swarm.coordinator.posts.count })),
@@ -453,7 +451,7 @@ export function membersView(swarm: SnapshotSwarm, chrome: Chrome, state: Members
         placeholder: t('searchMembers'),
         'aria-label': t('searchMembers'),
         value: state.query,
-        onInput: (event: { currentTarget: { value: string } }) => { state.setQuery(event.currentTarget.value) },
+        onChange: (event: { currentTarget: { value: string } }) => { state.setQuery(event.currentTarget.value) },
       }),
     ),
     h('ul', { className: 'sb-memberList sb-coordinatorList' }, coordinator),
@@ -474,7 +472,6 @@ export function graphView(
   swarm: SnapshotSwarm,
   chrome: Chrome,
   state: GraphState,
-  enteringEdges: ReadonlySet<string> = new Set(),
   enteringCards: ReadonlySet<string> = new Set(),
 ): ReactElement {
   const { t } = chrome
@@ -512,7 +509,7 @@ export function graphView(
       ? h('p', { className: 'sb-note', 'data-note': 'restored' }, t('boardRestored'))
       : swarm.boardFromSession ? h('p', { className: 'sb-note' }, t('boardRebuiltProgress')) : null,
     state.mode === 'hive'
-      ? hiveBody(swarm, chrome, state, enteringEdges, enteringCards)
+      ? hiveBody(swarm, chrome, state, enteringCards)
       : timelineBody(swarm, chrome, state),
   )
 }
@@ -528,11 +525,9 @@ function hiveBody(
   swarm: SnapshotSwarm,
   chrome: Chrome,
   state: GraphState,
-  enteringEdges: ReadonlySet<string>,
   enteringCards: ReadonlySet<string>,
 ): ReactElement {
   const { t } = chrome
-  void enteringEdges
   // The vendor's bar wants a verb and a detail; the fold card has no member, so
   // it says what the group is and nothing more.
   const statusOf = (node: TasksNode): { verb: string, detail: string } => {
@@ -724,14 +719,16 @@ function timelineBody(swarm: SnapshotSwarm, chrome: Chrome, state: GraphState): 
         step: 1,
         value: revealed,
         'aria-label': t('graphReveal', { seq: swarm.posts[revealed - 1]?.seq ?? 0 }),
-        onInput: (event: { currentTarget: { value: string } }) => {
+        onChange: (event: { currentTarget: { value: string } }) => {
           state.setReveal(Number(event.currentTarget.value))
         },
       }),
       h('button', {
         className: 'sb-button sb-liveButton',
         type: 'button',
-        onClick: () => { state.setReveal(swarm.posts.length) },
+        // 0 is the "follow the board" value the slider reads back as everything
+        // so far; pinning it to the current count would freeze the timeline.
+        onClick: () => { state.setReveal(0) },
       }, t('live')),
     ),
     swarm.posts.length === 0

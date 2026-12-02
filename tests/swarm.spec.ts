@@ -384,6 +384,30 @@ describe('swarm_add_member', () => {
     await expect(h.addMember(h.lead, { name: 'parser', brief: 'x' })).resolves.toContain('Started @parser')
   })
 
+  it('refuses two concurrent adds of one name, and one past maxMembers', async () => {
+    const h = harness({ config: { maxMembers: 2 } })
+    await h.run('do work')
+    // Both calls pass the membership check before either activation resolves;
+    // the name reservation is what keeps them from both starting.
+    const same = await Promise.allSettled([
+      h.addMember(h.lead, { name: 'parser', brief: 'x' }),
+      h.addMember(h.lead, { name: 'parser', brief: 'y' }),
+    ])
+    expect(same.filter(entry => entry.status === 'rejected')).toHaveLength(1)
+    expect(String((same.find(entry => entry.status === 'rejected') as PromiseRejectedResult).reason))
+      .toMatch(/being added/)
+    expect(h.record.activations).toHaveLength(1)
+    // The reservation also counts toward the member limit while it is held.
+    const limited = await Promise.allSettled([
+      h.addMember(h.lead, { name: 'docs', brief: 'x' }),
+      h.addMember(h.lead, { name: 'checks', brief: 'y' }),
+    ])
+    expect(limited.filter(entry => entry.status === 'rejected')).toHaveLength(1)
+    expect(String((limited.find(entry => entry.status === 'rejected') as PromiseRejectedResult).reason))
+      .toMatch(/maxMembers/)
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.members.size).toBe(2)
+  })
+
   it('gives the new member the live roster and says only the coordinator changes it', async () => {
     const h = harness()
     await h.run('do work')
@@ -528,6 +552,37 @@ describe('swarm_read and swarm_status', () => {
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     const status = String(await h.status(h.lead))
     expect(status).toContain('@parser (worker) — running')
+  })
+
+  it('refuses a non-positive limit and a negative floor instead of slicing oddly', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    for (let index = 0; index < 3; index += 1) await h.post(h.lead, { text: `note ${index}` })
+    // `slice(-0)` is `slice(0)`, which used to return the whole board.
+    await expect(h.read(h.lead, { limit: 0 })).rejects.toThrow(/limit must be 1 or more/)
+    // A negative limit used to skip the oldest posts and return the rest.
+    await expect(h.read(h.lead, { limit: -2 })).rejects.toThrow(/limit must be 1 or more/)
+    await expect(h.read(h.lead, { since: -1 })).rejects.toThrow(/since must be 0 or more/)
+    // The documented bounds still work.
+    const page = String(await h.read(h.lead, { limit: 1 }))
+    expect(page).toContain('1 post shown')
+  })
+
+  it('matches the mentioning filter the way mentions are written', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    await h.post(h.lead, { text: '@parser one', to: ['parser'] })
+    // A board name is lowercase, but a model may write it as a mention.
+    const upper = String(await h.read(h.lead, { mentioning: '@Parser' }))
+    expect(upper).toContain('one')
+    // The coordinator alias names the same participant.
+    const alias = String(await h.read(h.lead, { mentioning: 'coordinator' }))
+    expect(alias).toContain('one')
+    // A bare `@` filters nothing instead of matching no post.
+    const bare = String(await h.read(h.lead, { mentioning: '@' }))
+    expect(bare).toContain('one')
   })
 
   it('says a swarm has no members instead of showing an empty list', async () => {
@@ -909,6 +964,10 @@ describe('board persistence', () => {
     // The file held the real title, not the catalog's recovery placeholder.
     expect(status).toContain('Audit the parser and the formatter')
     expect(status).not.toContain('(recovered swarm)')
+    // The help text resolves the same board: a restored swarm is still this
+    // conversation's, even though the store lost it.
+    const help = await restarted.run('')
+    expect(help.text).toContain('This conversation owns swarm "Audit the parser and the formatter"')
     // The tools read the restored board rather than the log-rebuilt one.
     const read = await restarted.read(restarted.lead, {})
     expect(read).toContain('parser is ready')
@@ -933,6 +992,26 @@ describe('board persistence', () => {
     // A closed board restores closed: the tools refuse it exactly as they refuse
     // a stopped swarm in memory, rather than offering it as active.
     await expect(restarted.status(restarted.lead)).rejects.toThrow(/stopped/)
+  })
+
+  it('keeps the coordinator when a member session restores the board', async () => {
+    const stateDir = await tempDir()
+    const first = harness({ stateDir })
+    await first.run('Audit the parser')
+    await first.addMember(first.lead, { name: 'parser', role: 'worker', brief: 'Own the parser' })
+    const restarted = first.reload()
+    const parser = restarted.agentOf('parser')
+    // The member's own tool call is what restores the board, so the restored
+    // record must keep the coordinator the file names rather than adopt the
+    // session that happened to read it.
+    expect(await restarted.post(parser, { text: 'parser is ready' })).toContain('#')
+    expect(restarted.runtime.store.forCoordinator(restarted.lead.id)?.coordinatorId).toBe(restarted.lead.id)
+    // A member must not gain the coordinator's powers through the restore.
+    await expect(restarted.addMember(parser, { name: 'docs', brief: 'x' }))
+      .rejects.toThrow(/member of the swarm, not its coordinator/)
+    // And the board still lives in the coordinator's one file.
+    const { readdir } = await import('node:fs/promises')
+    expect(await readdir(stateDir)).toEqual([`${restarted.lead.id}.json`])
   })
 
   it('writes nothing when persistence is off', async () => {

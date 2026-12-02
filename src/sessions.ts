@@ -459,7 +459,11 @@ function parseDelivery(text: string): {
   const marker = text.indexOf('Not delivered:')
   if (marker >= 0) {
     const clause = text.slice(marker + 'Not delivered:'.length)
-    const entry = /(@[A-Za-z0-9_-]+(?:,\s*@[A-Za-z0-9_-]+)*)\s*\(([^)]*)\)/g
+    // A reason is arbitrary text and can carry parentheses of its own (a
+    // harness code such as "does not accept follow-up input (NOT_CONTINUABLE)"),
+    // so the capture allows one nested pair instead of stopping at the first
+    // closing bracket and truncating the reason.
+    const entry = /(@[A-Za-z0-9_-]+(?:,\s*@[A-Za-z0-9_-]+)*)\s*\(((?:[^()]|\([^()]*\))*)\)/g
     for (const match of clause.matchAll(entry)) {
       const names = namesIn(match[1] ?? '')
       const reason = (match[2] ?? '').trim()

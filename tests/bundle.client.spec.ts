@@ -408,9 +408,9 @@ function mount(body: SnapshotBody, opened: string[] = []) {
     search(placeholder: string, value: string): void {
       const field = byAttribute(current(), 'placeholder', placeholder)
       if (field === undefined) throw new Error(`no search field ${placeholder}`)
-      const onInput = field.props['onInput']
-      if (typeof onInput !== 'function') throw new Error('the search field has no input handler')
-      ;(onInput as (event: unknown) => void)({ currentTarget: { value } })
+      const handler = field.props['onChange'] ?? field.props['onInput']
+      if (typeof handler !== 'function') throw new Error('the search field has no change handler')
+      ;(handler as (event: unknown) => void)({ currentTarget: { value } })
       current()
     },
     /**
@@ -721,6 +721,40 @@ describe('the built browser half', () => {
     expect(allByClass(view.tree, 'sb-graphView')[0] === undefined).toBe(false)
   })
 
+  it('returns the lane view to live tracking with its Live button', () => {
+    const view = mount(BODY)
+    view.clickProp('data-mode', 'timeline')
+    // Pin the view to the first post, as dragging the slider does.
+    const slider = byAttribute(view.tree, 'type', 'range')
+    expect(slider).toBeDefined()
+    ;(slider?.props['onChange'] as (event: unknown) => void)({ currentTarget: { value: '1' } })
+    expect(byAttribute(view.tree, 'type', 'range')?.props['value']).toBe(1)
+    // Live means "follow the board", not "pin at the count I saw": a post that
+    // arrives afterwards must still extend the lane view.
+    view.click('sb-liveButton')
+    view.setBody({
+      ...BODY,
+      swarm: {
+        ...BODY.swarm!,
+        posts: [
+          ...BODY.swarm!.posts,
+          {
+            seq: 3,
+            from: 'parser',
+            to: ['lead'],
+            text: 'a third post',
+            truncated: false,
+            time: 1_699_999_950_000,
+            notice: false,
+            delivery: [],
+          },
+        ],
+        counts: { ...BODY.swarm!.counts, posts: 3 },
+      },
+    })
+    expect(byAttribute(view.tree, 'type', 'range')?.props['value']).toBe(3)
+  })
+
   /** A stopped snapshot as the stop route returns it. */
   function stoppedBody(): SnapshotBody {
     return {
@@ -947,6 +981,9 @@ describe('the built browser half', () => {
     ;(card!.props['onClick'] as () => void)()
     const selected = byAttribute(view.tree, 'data-node', 'parser')
     expect(selected?.props['data-selected']).toBe('true')
+    // Selection is a ring, not the vendored "settled" fade: a picked card must
+    // not read as disabled.
+    expect(String(selected?.props['className'])).not.toContain('sbx_nodeSettled')
     // The selection card carries the member and the session action.
     expect(byClass(view.tree, 'sb-hiveSelection')).toBeDefined()
     expect(byAttribute(view.tree, 'data-member', 'parser', true)).toBeDefined()
