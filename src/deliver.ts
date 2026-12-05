@@ -61,3 +61,45 @@ export async function deliverPost(
   }
   return outcomes
 }
+
+/**
+ * Send one message straight to a member, without storing it on the board.
+ *
+ * Used where a post's bounded text would cut what the reader must see, such as
+ * a plan's full briefs on their way to the auditor. The send is accepted or
+ * refused as a whole: a failure is reported, never thrown.
+ * @param runtime - services, store, and configuration.
+ * @param swarm - the swarm the addressee belongs to.
+ * @param name - the addressee's board name, or `lead`.
+ * @param text - the message body.
+ * @param sender - the agent sending it.
+ * @param signal - caller cancellation, forwarded to the send.
+ * @returns whether the send was accepted, and the reason when it was not.
+ */
+export async function sendDirect(
+  runtime: SwarmRuntime,
+  swarm: Swarm,
+  name: string,
+  text: string,
+  sender: Agent,
+  signal: AbortSignal,
+): Promise<{ readonly ok: boolean; readonly reason?: string }> {
+  const targetId = name === COORDINATOR_NAME
+    ? swarm.coordinatorId
+    : swarm.members.get(name)?.sessionId
+  if (targetId === undefined) return { ok: false, reason: 'no session for that name' }
+  if (targetId === sender.id) return { ok: false, reason: 'the sender is the target' }
+  try {
+    await runtime.ctx.subagents.sendMessage(
+      sender,
+      asSessionId(targetId),
+      [{ type: 'text', text }],
+      { signal },
+    )
+    return { ok: true }
+  } catch (error) {
+    const code = errorCode(error)
+    const reason = boundReason(errorText(error))
+    return { ok: false, reason: code === undefined ? reason : `${code}: ${reason}` }
+  }
+}

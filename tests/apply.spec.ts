@@ -104,11 +104,40 @@ function host(options: HostOptions = {}): { ctx: Context; wiring: Wiring } {
 }
 
 describe('apply', () => {
+  it('reports an invalid configuration instead of disappearing', async () => {
+    const { ctx, wiring } = host()
+    // Below the documented minimum, so `resolveConfig` refuses it.
+    apply(ctx, { approvalTimeoutMs: 3_000 })
+    // Nothing half-built: no tools, and the only command is the report.
+    expect(wiring.tools).toHaveLength(0)
+    expect(wiring.commands.map(command => command.name)).toEqual(['swarm'])
+    const answer = await wiring.commands[0]?.handler({
+      commandId: 'c1' as never,
+      agent: { id: 'session-lead' } as never,
+      rawInput: '',
+      attachments: [],
+      signal: new AbortController().signal,
+    })
+    expect(answer?.kind).toBe('error')
+    expect(answer?.text).toContain('approvalTimeoutMs')
+    expect(answer?.text).toContain('did not start')
+    // The panel shows the same words instead of a bare 404.
+    const resource = wiring.routes[0]?.resource
+    expect(resource).toBeDefined()
+    const response = await resource?.(new Request('http://127.0.0.1:8080/__dsh-swarm-board/snapshot?sessionId=session-1'))
+    expect(response?.status).toBe(500)
+    expect(((await response?.json()) as { error?: string }).error).toContain('approvalTimeoutMs')
+    // The failure is logged, because a silent plugin is the bug this guards.
+    expect(wiring.warnings.length).toBeGreaterThan(0)
+  })
+
   it('registers the swarm tools, the /swarm command, and the read route', () => {
     const { ctx, wiring } = host()
     apply(ctx)
     expect(wiring.tools.map(tool => tool.name)).toEqual([
       'swarm_add_member',
+      'swarm_plan',
+      'swarm_verdict',
       'swarm_post',
       'swarm_read',
       'swarm_status',
@@ -144,15 +173,21 @@ describe('apply', () => {
     expect(help?.text).toContain('at most 3 at once')
   })
 
-  it('fails the load on an invalid configuration', () => {
-    const { ctx } = host()
-    expect(() => apply(ctx, { maxMembers: 0 })).toThrow(/dsh-swarm-board: maxMembers/)
+  it('keeps the load alive and reports the invalid value', () => {
+    // The row stays loaded so the failure is visible where the user looks: a
+    // throw here removes the command and the panel route, and the sidebar then
+    // shows 404 with no explanation.
+    const { ctx, wiring } = host()
+    expect(() => apply(ctx, { maxMembers: 0 })).not.toThrow()
+    expect(wiring.tools).toHaveLength(0)
+    expect(wiring.commands).toHaveLength(1)
+    expect(wiring.warnings.join(' ')).toMatch(/maxMembers/)
   })
 
   it('keeps the tools when no command surface is composed', () => {
     const { ctx, wiring } = host({ withCommands: false })
     apply(ctx)
-    expect(wiring.tools).toHaveLength(5)
+    expect(wiring.tools).toHaveLength(7)
     expect(wiring.commands).toHaveLength(0)
     expect(wiring.routes).toHaveLength(2)
   })
@@ -160,7 +195,7 @@ describe('apply', () => {
   it('keeps the tools and the command when no web server is composed', () => {
     const { ctx, wiring } = host({ withWebServer: false })
     apply(ctx)
-    expect(wiring.tools).toHaveLength(5)
+    expect(wiring.tools).toHaveLength(7)
     expect(wiring.commands.map(command => command.name)).toEqual(['swarm'])
     expect(wiring.routes).toHaveLength(0)
   })

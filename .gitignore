@@ -10,3 +10,5 @@ Desktop.ini
 # Local verification artifacts.
 *.log
 *.tgz
+# Playwright MCP snapshots and console dumps from browser verification.
+.playwright-mcp/

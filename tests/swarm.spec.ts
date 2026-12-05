@@ -12,6 +12,7 @@ import { SwarmFiles } from '../src/persist.ts'
 import type { SwarmRuntime } from '../src/runtime.ts'
 import { SwarmStore } from '../src/store.ts'
 import { createSwarmTools } from '../src/tools.ts'
+import type { GateTimers } from '../src/types.ts'
 
 interface FakeAgent {
   readonly id: string
@@ -46,6 +47,8 @@ interface FakeOptions {
   /** Directory board files go to; omitted leaves persistence off for the fake host. */
   readonly stateDir?: string
   readonly config?: Record<string, unknown>
+  /** Timer seam the plan gate schedules on; omitted uses the process clock. */
+  readonly timers?: GateTimers
 }
 
 /** The services one fake host provides, shared across a simulated reload. */
@@ -60,6 +63,8 @@ interface Services {
   holdCatalog(): void
   /** Let held catalog reads continue. */
   releaseCatalog(): void
+  /** Override what the catalog reports for one member's activity. */
+  setActivity(name: string, value: 'running' | 'inactive'): void
 }
 
 /** Distinct tree roots, so one test's stop never covers another test's recovery. */
@@ -169,6 +174,10 @@ function createServices(options: FakeOptions = {}): Services {
     holdCatalog(): void {
       gate = new Promise<void>((resolve) => { openGate = resolve })
     },
+    setActivity(name: string, value: 'running' | 'inactive'): void {
+      const row = rows.find(entry => entry.name === name)
+      if (row !== undefined) activity.set(String(row.id), value)
+    },
     releaseCatalog(): void {
       const resolve = openGate
       gate = undefined
@@ -199,6 +208,7 @@ function build(services: Services, options: FakeOptions) {
     store: new SwarmStore({ boardLimit: options.boardLimit ?? 50, now: () => 1_000 }),
     config: resolved,
     ...(files === undefined ? {} : { files }),
+    ...(options.timers === undefined ? {} : { timers: options.timers }),
   }
   const steered: unknown[] = []
   const lead: FakeAgent = { id: services.rootId, steer: (message) => { steered.push(message) } }
@@ -238,6 +248,42 @@ function build(services: Services, options: FakeOptions) {
     status: (agent: FakeAgent) => tool('swarm_status').execute({}, exec(agent)),
     kill: (args: Record<string, unknown>) => tool('swarm_kill_member').execute(args, exec(lead)),
     addMember: async (agent: FakeAgent, args: Record<string, unknown>) => String(await tool('swarm_add_member').execute(args, exec(agent))),
+    plan: async (args: Record<string, unknown>) => String(await tool('swarm_plan').execute(args, exec(lead))),
+    verdict: async (agent: FakeAgent, args: Record<string, unknown>) => String(await tool('swarm_verdict').execute(args, exec(agent))),
+  }
+}
+
+/**
+ * A clock the plan gate schedules on, so a nudge or the hard cap can be fired.
+ * @returns the timer seam and an `advance` that runs everything now due.
+ */
+function fakeClock(): { timers: GateTimers; advance(ms: number): Promise<void> } {
+  let now = 0
+  const queue: Array<{ at: number; run: () => void; cancelled: boolean }> = []
+  const timers: GateTimers = {
+    setTimeout: (callback, ms) => {
+      const entry = { at: now + ms, run: callback, cancelled: false }
+      queue.push(entry)
+      return entry
+    },
+    clearTimeout: (handle) => { (handle as { cancelled: boolean }).cancelled = true },
+  }
+  return {
+    timers,
+    async advance(ms: number): Promise<void> {
+      now += ms
+      for (;;) {
+        const due = queue
+          .filter(entry => !entry.cancelled && entry.at <= now)
+          .sort((left, right) => left.at - right.at)[0]
+        if (due === undefined) return
+        due.cancelled = true
+        due.run()
+        // The scheduled work is async (it reads the catalog); let it settle
+        // before the next due timer runs.
+        for (let tick = 0; tick < 4; tick += 1) await new Promise(resolve => setTimeout(resolve, 0))
+      }
+    },
   }
 }
 
@@ -1194,5 +1240,226 @@ describe('board persistence', () => {
     const added = await first.addMember(first.lead, { name: 'parser', role: 'worker', brief: 'Own the parser' })
     expect(added).toContain('Started @parser')
     expect(await first.status(first.lead)).toContain('parser')
+  })
+})
+
+describe('the plan gate', () => {
+  const ASSIGNMENT = { id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }
+
+  /**
+   * A host with the plan gate on and a clock the test drives.
+   * @param config - gate settings this test needs.
+   * @returns the host and its clock.
+   */
+  function gated(config: Record<string, unknown> = {}) {
+    const clock = fakeClock()
+    const h = harness({ timers: clock.timers, config: { gate: 'plan', ...config } })
+    return { ...h, clock }
+  }
+
+  it('refuses a plan when the gate is off', async () => {
+    const h = harness()
+    await h.run('do work')
+    await expect(h.plan({ assignments: [ASSIGNMENT], basis: 'b' })).rejects.toThrow(/gate is off/)
+  })
+
+  it('starts a member only from an approved assignment', async () => {
+    const h = gated()
+    await h.run('do work')
+    expect(await h.plan({ assignments: [ASSIGNMENT], basis: 'the user asked for the parser' }))
+      .toContain('Plan #1 submitted (a1)')
+    // The wake carried the brief itself, not a digest of it.
+    expect(h.record.sends.at(-1)?.text).toContain('- a1 @parser (worker): Own the parser')
+    await expect(h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })).rejects.toThrow(/PLAN_NOT_APPROVED/)
+    expect(await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'their words' }))
+      .toContain('Plan #1 approved')
+    expect(await h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })).toContain('Started @parser as worker')
+    const spec = h.record.activations.find(entry => entry.name === 'parser')
+    expect((spec?.prompt as Array<{ text: string }>)[0]?.text).toContain('Own the parser')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.plan?.assignments[0]?.status).toBe('spawned')
+  })
+
+  it('answers only the live plan, and only as the auditor', async () => {
+    const h = gated()
+    await h.run('do work')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    await expect(h.verdict(h.lead, { plan: 1, verdict: 'pass', basis: 'b' })).rejects.toThrow(/AUDITOR_ONLY/)
+    await expect(h.verdict(h.agentOf('auditor'), { plan: 9, verdict: 'pass', basis: 'b' }))
+      .rejects.toThrow(/PLAN_SUPERSEDED/)
+  })
+
+  it('refuses an objection with no user words, and one with no fix', async () => {
+    const h = gated()
+    await h.run('do work')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    const auditor = h.agentOf('auditor')
+    await expect(h.verdict(auditor, { plan: 1, verdict: 'object', basis: '  ', reason: 'r', fix: 'f' }))
+      .rejects.toThrow(/BASIS_REQUIRED/)
+    await expect(h.verdict(auditor, { plan: 1, verdict: 'object', basis: 'b', reason: 'r' }))
+      .rejects.toThrow(/reason/)
+  })
+
+  it('keeps the members stopped until a revised plan passes', async () => {
+    const h = gated()
+    await h.run('do work')
+    const auditor = h.agentOf('auditor')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    expect(await h.verdict(auditor, { plan: 1, verdict: 'object', basis: 'u', reason: 'too broad', fix: 'one file' }))
+      .toContain('objected')
+    await expect(h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })).rejects.toThrow(/PLAN_NOT_APPROVED/)
+    await h.plan({ assignments: [{ ...ASSIGNMENT, brief: 'One file only' }], basis: 'b' })
+    // The late verdict for plan #1 is refused instead of approving plan #2.
+    await expect(h.verdict(auditor, { plan: 1, verdict: 'pass', basis: 'u' })).rejects.toThrow(/PLAN_SUPERSEDED/)
+    expect(await h.verdict(auditor, { plan: 2, verdict: 'pass', basis: 'u' })).toContain('approved')
+    expect(await h.addMember(h.lead, { planId: 2, assignmentId: 'a1' })).toContain('Started @parser')
+    await expect(h.addMember(h.lead, { planId: 2, assignmentId: 'a1' })).rejects.toThrow(/ASSIGNMENT_CONSUMED/)
+  })
+
+  it('escalates after the objection limit', async () => {
+    const h = gated({ maxObjections: 2 })
+    await h.run('do work')
+    const auditor = h.agentOf('auditor')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    await h.verdict(auditor, { plan: 1, verdict: 'object', basis: 'u', reason: 'r', fix: 'f' })
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    expect(await h.verdict(auditor, { plan: 2, verdict: 'object', basis: 'u', reason: 'r', fix: 'f' }))
+      .toContain('escalated')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.plan?.state).toBe('escalated')
+  })
+
+  it('nudges an idle auditor and fails the plan when the nudges run out', async () => {
+    const h = gated({ verdictIdleNudgeMs: 1_000, verdictNudges: 2, approvalTimeoutMs: 60_000 })
+    await h.run('do work')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    // A busy auditor is left alone.
+    await h.clock.advance(1_000)
+    expect(swarm?.plan?.nudges).toBe(0)
+    h.services.setActivity('auditor', 'inactive')
+    await h.clock.advance(1_000)
+    expect(swarm?.plan?.nudges).toBe(1)
+    expect(h.record.sends.some(send => send.text.includes('still waiting'))).toBe(true)
+    await h.clock.advance(1_000)
+    expect(swarm?.plan?.nudges).toBe(2)
+    await h.clock.advance(1_000)
+    expect(swarm?.plan?.state).toBe('unavailable')
+    expect(swarm?.plan?.unavailable).toMatch(/nudge/)
+    expect(JSON.stringify(h.steered)).toContain('unavailable')
+  })
+
+  it('fails the plan at the hard cap', async () => {
+    const h = gated({ verdictIdleNudgeMs: 1_000, verdictNudges: 0, approvalTimeoutMs: 5_000 })
+    await h.run('do work')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    await h.clock.advance(5_000)
+    const plan = h.runtime.store.forCoordinator(h.lead.id)?.plan
+    expect(plan?.state).toBe('unavailable')
+    expect(plan?.unavailable).toMatch(/5000ms/)
+  })
+
+  it('lets the user approve a plan without stopping the swarm', async () => {
+    const h = gated()
+    await h.run('do work')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    const approved = await h.run('approve 1')
+    expect(approved.kind).toBe('success')
+    expect(approved.text).toContain('approved by the user')
+    expect(await h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })).toContain('Started @parser')
+    const wrong = await h.run('approve 7')
+    expect(wrong.kind).toBe('error')
+  })
+
+  it('protects the auditor while the gate is on', async () => {
+    const h = gated()
+    await h.run('do work')
+    await expect(h.kill({ name: 'auditor' })).rejects.toThrow(/AUDITOR_PROTECTED/)
+  })
+
+  it('refuses to start a gated swarm without an auditor', async () => {
+    const h = harness({ config: { gate: 'plan', auditor: false } })
+    const result = await h.run('do work')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('needs an auditor')
+  })
+
+  it('says the plan is pending in status, and tells the coordinator how to start', async () => {
+    const h = gated()
+    await h.run('do work')
+    const brief = (h.steered[0] as { content: Array<{ text: string }> }).content[0]?.text ?? ''
+    expect(brief).toContain('This swarm is gated')
+    expect(brief).toContain('swarm_plan')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    expect(await h.status(h.lead)).toContain('plan #1: submitted (1 pending)')
+  })
+
+  it('forgets the plan across a reload', async () => {
+    const first = gated()
+    await first.run('do work')
+    await first.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    const second = first.reload()
+    await second.run('status')
+    expect(second.runtime.store.forCoordinator(second.lead.id)?.plan).toBeUndefined()
+  })
+})
+
+describe('the plan gate without a human', () => {
+  it('fails a plan that keeps getting objected when the deployment fails fast', async () => {
+    const clock = fakeClock()
+    const h = harness({
+      timers: clock.timers,
+      config: { gate: 'plan', maxObjections: 1, escalationPolicy: 'fail-fast' },
+    })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    const line = await h.verdict(h.agentOf('auditor'), {
+      plan: 1, verdict: 'object', basis: 'u', reason: 'too broad', fix: 'one file',
+    })
+    expect(line).toContain('unavailable')
+    const plan = h.runtime.store.forCoordinator(h.lead.id)?.plan
+    expect(plan?.state).toBe('unavailable')
+    expect(plan?.unavailable).toMatch(/fails fast/)
+  })
+})
+
+describe('the plan gate with user authority', () => {
+  it('keeps a passed plan waiting until the user approves it', async () => {
+    const clock = fakeClock()
+    const h = harness({
+      timers: clock.timers,
+      config: { gate: 'plan', approvalAuthority: 'user', approvalTimeoutMs: 60_000 },
+    })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    const passed = await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'their words' })
+    expect(passed).toContain('waiting for the user')
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    // A pass is a recommendation here, so the plan is still not startable.
+    expect(swarm?.plan?.state).toBe('submitted')
+    await expect(h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })).rejects.toThrow(/PLAN_NOT_APPROVED/)
+    expect(await h.run('approve 1')).toMatchObject({ kind: 'success' })
+    expect(await h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })).toContain('Started @parser')
+  })
+
+  it('still fails a plan nobody answers', async () => {
+    const clock = fakeClock()
+    const h = harness({
+      timers: clock.timers,
+      config: { gate: 'plan', approvalAuthority: 'user', verdictNudges: 9, approvalTimeoutMs: 20_000 },
+    })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    await clock.advance(20_000)
+    const plan = h.runtime.store.forCoordinator(h.lead.id)?.plan
+    expect(plan?.state).toBe('unavailable')
+    expect(plan?.unavailable).toMatch(/20000ms/)
+  })
+
+  it('refuses a user override when the auditor alone approves', async () => {
+    const h = harness({ config: { gate: 'plan', approvalAuthority: 'auditor' } })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    const result = await h.run('approve 1')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('approvalAuthority')
   })
 })

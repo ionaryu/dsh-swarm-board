@@ -18,7 +18,7 @@ import { COORDINATOR_NAME } from './mentions.ts'
 import type { MemberActivity, StatusReport } from './prompt.ts'
 import type { SwarmFiles } from './persist.ts'
 import type { SwarmStore } from './store.ts'
-import type { MemberRole, Swarm, SwarmMember, UnreadableBranch } from './types.ts'
+import type { GateTimers, MemberRole, Swarm, SwarmMember, UnreadableBranch } from './types.ts'
 
 /** A catalog row that reports an unreadable or unsupported branch. */
 type DiagnosticRow = Extract<SubagentDescendantListEntry, { kind: 'diagnostic' }>
@@ -30,6 +30,8 @@ export interface SwarmRuntime {
   /** Board files, when persistence is on. */
   readonly files?: SwarmFiles
   readonly config: ResolvedConfig
+  /** Timer seam for the plan gate; tests drive it directly. */
+  readonly timers?: GateTimers
 }
 
 /** A session id in the branding the subagent service expects. */

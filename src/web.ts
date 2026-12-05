@@ -22,6 +22,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Context } from '@deepseek-ai/cordis'
 import type { SwarmRuntime } from './runtime.ts'
 import { createSessionFacts } from './sessions.ts'
 import {
@@ -128,6 +129,28 @@ export function registerSwarmRoute(runtime: SwarmRuntime): () => void {
     disposeStop()
     disposeSnapshot()
   }
+}
+
+/**
+ * Register the panel route as a refusal, for a plugin that could not start.
+ *
+ * The body carries the reason in `error`, which the panel renders instead of a
+ * bare status code, so an invalid configuration is visible in the sidebar.
+ * @param ctx - plugin context owning the registration.
+ * @param message - the configuration problem to report.
+ * @returns the registration's disposer.
+ */
+export function registerProblemRoute(ctx: Context, message: string): () => void {
+  const webServer = ctx.get('webServer') as WebServerService | undefined
+  if (webServer === undefined || typeof webServer.register !== 'function') return () => {}
+  return webServer.register({
+    kind: 'prefix',
+    path: SWARM_ROUTE,
+    auth: 'required',
+    async resource(): Promise<Response> {
+      return json(500, { ok: false, error: message })
+    },
+  })
 }
 
 /**

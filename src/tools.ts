@@ -10,6 +10,16 @@
 
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { wakeAuditor } from './audit.ts'
+import {
+  BASIS_MAX_CHARS,
+  applyVerdict,
+  closeAssignment,
+  markSpawned,
+  planStatusLine,
+  submitPlan,
+  takeAssignment,
+  type PlanDraft,
+} from './gate.ts'
 import { deliverPost } from './deliver.ts'
 import {
   COORDINATOR_NAME,
@@ -81,6 +91,8 @@ function pendingNamesOf(swarm: Swarm): Set<string> {
 export function createSwarmTools(runtime: SwarmRuntime): ToolDefinition[] {
   return [
     addMemberTool(runtime),
+    planTool(runtime),
+    verdictTool(runtime),
     postTool(runtime),
     readTool(runtime),
     statusTool(runtime),
@@ -89,38 +101,53 @@ export function createSwarmTools(runtime: SwarmRuntime): ToolDefinition[] {
 }
 
 /**
- * `swarm_add_member`: start one named member inside the current swarm.
+ * `swarm_plan`: submit the exact split for the auditor's approval.
  * @param runtime - services, store, and configuration.
  * @returns the tool definition.
  */
-function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
+function planTool(runtime: SwarmRuntime): ToolDefinition {
   return {
-    name: 'swarm_add_member',
+    name: 'swarm_plan',
     description:
-      'Add a named member to the current swarm and start its first turn. The member runs in its own subagent session '
-      + 'with a clean context, so its brief must carry everything it needs. Only the swarm coordinator may add members. '
-      + 'A swarm keeps at most one auditor, and the runtime may already have started it.',
+      'Submit the swarm\'s split for approval. Each assignment carries the exact brief its member will start with, '
+      + 'so approving the plan approves that text. The runtime posts the plan, wakes the auditor, and returns at once: '
+      + 'end your turn and the verdict wakes you. Only the coordinator may submit a plan. Requires the plan gate.',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['name', 'brief'],
+      required: ['assignments', 'basis'],
       properties: {
-        name: {
-          type: 'string',
-          description: `Board name, used by @mentions: 1-32 characters of lowercase letters, digits or "-", starting with a letter (a name is lowercased before it is checked). Reserved: ${RESERVED_NAMES.join(', ')}.`,
+        assignments: {
+          type: 'array',
+          description: 'One entry per member to start. At most maxMembers - 1 (the auditor takes one slot).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id', 'name', 'role', 'brief'],
+            properties: {
+              id: {
+                type: 'string',
+                description: 'Plan-local id (`a1`, `a2`, ...), reused when this entry is revised.',
+              },
+              name: {
+                type: 'string',
+                description: `Board name for the member. Lowercase letters, digits and "-", starting with a letter; reserved: ${RESERVED_NAMES.join(', ')}.`,
+              },
+              role: {
+                type: 'string',
+                enum: ['worker', 'verifier', 'monitor'],
+                description: 'worker carries out the piece; verifier reads the work and runs the checks; monitor stays idle until the board goes quiet.',
+              },
+              brief: {
+                type: 'string',
+                description: 'What this member owns, what it must not touch, and what done means. This is the approved text.',
+              },
+            },
+          },
         },
-        role: {
+        basis: {
           type: 'string',
-          enum: ['worker', 'verifier', 'monitor', 'auditor'],
-          description: 'worker carries out the piece; verifier reads the work and runs the checks; monitor stays idle until the board goes quiet; auditor compares the split with the user\'s request and reports drift, at most one. Defaults to worker.',
-        },
-        brief: {
-          type: 'string',
-          description: 'What this member owns, what it must not touch, and what done means. It starts with no memory of this conversation.',
-        },
-        model: {
-          type: 'string',
-          description: 'Optional model id for this member, when the configured provider supports choosing one.',
+          description: 'The part of the user\'s request this plan serves, quoted from the request.',
         },
       },
     },
@@ -128,11 +155,152 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
     async execute(args, exec) {
       const agent = requireAgent(exec)
       const swarm = await requireCoordinator(runtime, agent)
+      if (runtime.config.gate !== 'plan') {
+        throw new Error('the plan gate is off; add members directly with swarm_add_member')
+      }
+      const draft = readPlanDraft(asRecord(args), runtime)
+      return (await submitPlan(runtime, swarm, agent, draft, exec.signal)).text
+    },
+  }
+}
+
+/**
+ * `swarm_verdict`: answer one submitted plan.
+ * @param runtime - services, store, and configuration.
+ * @returns the tool definition.
+ */
+function verdictTool(runtime: SwarmRuntime): ToolDefinition {
+  return {
+    name: 'swarm_verdict',
+    description:
+      'Answer the plan the runtime handed you. `pass` approves the briefs as written and frees the coordinator to '
+      + 'start them; `object` refuses until the plan is revised. Give the user words the verdict rests on: an objection '
+      + 'without them is refused. Only the auditor may answer a plan.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['plan', 'verdict', 'basis'],
+      properties: {
+        plan: {
+          type: 'integer',
+          description: 'The plan id you are answering, as the wake named it.',
+        },
+        verdict: {
+          type: 'string',
+          enum: ['pass', 'object'],
+          description: 'pass approves the plan; object refuses it until it is revised.',
+        },
+        basis: {
+          type: 'string',
+          description: 'The user words this verdict rests on, quoted from the request. Required for pass and object alike.',
+        },
+        reason: {
+          type: 'string',
+          description: 'For object: what in the plan diverges from the request.',
+        },
+        fix: {
+          type: 'string',
+          description: 'For object: the smallest correction that would make the plan serve the request.',
+        },
+      },
+    },
+    output: textOutput,
+    async execute(args, exec) {
+      const agent = requireAgent(exec)
+      const { swarm, name } = await requireMemberSwarm(runtime, agent)
+      const member = swarm.members.get(name)
+      if (member?.role !== 'auditor') {
+        throw new Error('AUDITOR_ONLY: only the auditor answers a plan')
+      }
+      if (runtime.config.gate !== 'plan') {
+        throw new Error('the plan gate is off; there is no plan to answer')
+      }
       const input = asRecord(args)
-      const name = requiredName(input.name)
-      const role = roleOf(input.role)
-      const brief = requiredText(input.brief, 'brief', runtime.config.maxBriefChars)
+      const planId = requiredInteger(input.plan, 'plan')
+      const verdict = input.verdict === 'pass' || input.verdict === 'object'
+        ? input.verdict
+        : (() => { throw new Error('verdict must be pass or object') })()
+      return applyVerdict(runtime, swarm, agent, {
+        planId,
+        verdict,
+        // An empty basis is refused by the gate with its own code, so the
+        // auditor sees BASIS_REQUIRED rather than a generic argument error.
+        basis: typeof input.basis === 'string' ? input.basis.slice(0, BASIS_MAX_CHARS) : '',
+        ...(optionalText(input.reason, 'reason', 1_000) === undefined
+          ? {}
+          : { reason: optionalText(input.reason, 'reason', 1_000) as string }),
+        ...(optionalText(input.fix, 'fix', 1_000) === undefined
+          ? {}
+          : { fix: optionalText(input.fix, 'fix', 1_000) as string }),
+      }, exec.signal)
+    },
+  }
+}
+
+/**
+ * `swarm_add_member`: start one named member inside the current swarm.
+ * @param runtime - services, store, and configuration.
+ * @returns the tool definition.
+ */
+function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
+  const gated = runtime.config.gate === 'plan'
+  return {
+    name: 'swarm_add_member',
+    description:
+      (gated
+        ? 'Start one member from an approved plan. Pass the plan id and assignment id; the runtime starts the member '
+          + 'with the exact brief the auditor approved, so no new brief can be written here. Only a plan the auditor '
+          + 'passed is usable, and each assignment starts once.'
+        : 'Add a named member to the current swarm and start its first turn. The member runs in its own subagent session '
+          + 'with a clean context, so its brief must carry everything it needs. Only the swarm coordinator may add members. '
+          + 'A swarm keeps at most one auditor, and the runtime may already have started it.'),
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: gated ? ['planId', 'assignmentId'] : ['name', 'brief'],
+      properties: gated
+        ? {
+            planId: {
+              type: 'integer',
+              description: 'The approved plan the assignment belongs to.',
+            },
+            assignmentId: {
+              type: 'string',
+              description: 'One assignment id from that plan (`a1`, `a2`, ...). It starts once; a closed assignment needs a new plan.',
+            },
+            model: {
+              type: 'string',
+              description: 'Optional model id for this member, when the configured provider supports choosing one.',
+            },
+          }
+        : {
+            name: {
+              type: 'string',
+              description: `Board name, used by @mentions: 1-32 characters of lowercase letters, digits or "-", starting with a letter (a name is lowercased before it is checked). Reserved: ${RESERVED_NAMES.join(', ')}.`,
+            },
+            role: {
+              type: 'string',
+              enum: ['worker', 'verifier', 'monitor', 'auditor'],
+              description: 'worker carries out the piece; verifier reads the work and runs the checks; monitor stays idle until the board goes quiet; auditor compares the split with the user\'s request and reports drift, at most one. Defaults to worker.',
+            },
+            brief: {
+              type: 'string',
+              description: 'What this member owns, what it must not touch, and what done means. It starts with no memory of this conversation.',
+            },
+            model: {
+              type: 'string',
+              description: 'Optional model id for this member, when the configured provider supports choosing one.',
+            },
+          },
+    },
+    output: textOutput,
+    async execute(args, exec) {
+      const agent = requireAgent(exec)
+      const swarm = await requireCoordinator(runtime, agent)
+      const input = asRecord(args)
       const model = optionalText(input.model, 'model', 200)
+      const spec = gated ? plannedSpec(swarm, input) : freeSpec(input, runtime)
+      const { name, role, brief } = spec
 
       const providerIssue = providerProblem(runtime, swarm.provider)
       if (providerIssue !== undefined) throw new Error(`cannot add a member: ${providerIssue}`)
@@ -192,6 +360,7 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
           signal: exec.signal,
           ...(model === undefined ? {} : { model }),
         })
+        if (spec.assignmentId !== undefined) markSpawned(swarm, spec.assignmentId)
         // The member is in the swarm now, and the limit above no longer counts
         // this name as a reservation; the delete only keeps the set tidy.
         pending.delete(name)
@@ -346,7 +515,9 @@ function statusTool(runtime: SwarmRuntime): ToolDefinition {
     async execute(args, exec) {
       const { swarm } = await requireMemberSwarm(runtime, requireAgent(exec))
       void args
-      return formatStatus(swarm, await memberActivity(runtime, swarm))
+      const report = await memberActivity(runtime, swarm)
+      const plan = planStatusLine(swarm)
+      return formatStatus(swarm, plan === undefined ? report : { ...report, plan })
     },
   }
 }
@@ -390,8 +561,14 @@ function removeTool(runtime: SwarmRuntime): ToolDefinition {
       if (member.state === 'killed') {
         return `@${name} was already removed. Its name stays taken in the subagent catalog; use a different name for replacement work.`
       }
+      if (runtime.config.gate === 'plan' && runtime.config.rejectAuditorRemoval && member.role === 'auditor') {
+        throw new Error(
+          'AUDITOR_PROTECTED: the auditor leaves only with `/swarm stop`, because the plan gate rests on it',
+        )
+      }
 
       const outcome = await stopMember(runtime, swarm, member, { kind: 'ancestor', agent })
+      closeAssignment(swarm, name)
       runtime.store.append(swarm, {
         from: 'swarm',
         to: [],
@@ -608,6 +785,84 @@ function requiredName(value: unknown): string {
   const problem = memberNameProblem(name)
   if (problem !== undefined) throw new Error(`name: ${problem}`)
   return name
+}
+
+/** The member one add starts, resolved from a plan or from the arguments. */
+interface MemberSpec {
+  readonly name: string
+  readonly role: MemberRole
+  readonly brief: string
+  /** Set when the member comes from an approved plan. */
+  readonly assignmentId?: string
+}
+
+/**
+ * Read the member an approved assignment starts.
+ * @param swarm - the swarm the plan governs.
+ * @param input - the tool arguments.
+ * @returns the name, role and brief the auditor approved.
+ * @throws when the plan or assignment is not usable.
+ */
+function plannedSpec(swarm: Swarm, input: Record<string, unknown>): MemberSpec {
+  const planId = requiredInteger(input.planId, 'planId')
+  const assignmentId = requiredText(input.assignmentId, 'assignmentId', 32)
+  const assignment = takeAssignment(swarm, planId, assignmentId)
+  return {
+    name: assignment.name,
+    role: assignment.role,
+    brief: assignment.brief,
+    assignmentId: assignment.id,
+  }
+}
+
+/**
+ * Read the member an ungated add starts.
+ * @param input - the tool arguments.
+ * @param runtime - services, store, and configuration.
+ * @returns the name, role and brief the caller supplied.
+ */
+function freeSpec(input: Record<string, unknown>, runtime: SwarmRuntime): MemberSpec {
+  return {
+    name: requiredName(input.name),
+    role: roleOf(input.role),
+    brief: requiredText(input.brief, 'brief', runtime.config.maxBriefChars),
+  }
+}
+
+/**
+ * Read one submitted plan from the tool arguments.
+ * @param input - the tool arguments.
+ * @param runtime - services, store, and configuration.
+ * @returns the draft, with one entry per assignment.
+ */
+function readPlanDraft(input: Record<string, unknown>, runtime: SwarmRuntime): PlanDraft {
+  const raw = input.assignments
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error('assignments must be a non-empty array')
+  const assignments = raw.map((entry, index) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new Error(`assignments[${index}] must be an object`)
+    }
+    const row = entry as Record<string, unknown>
+    return {
+      id: requiredText(row.id, `assignments[${index}].id`, 32).toLowerCase(),
+      name: requiredName(row.name),
+      role: roleOf(row.role),
+      brief: requiredText(row.brief, `assignments[${index}].brief`, runtime.config.maxBriefChars),
+    }
+  })
+  return { assignments, basis: requiredText(input.basis, 'basis', BASIS_MAX_CHARS) }
+}
+
+/**
+ * Read one required integer argument.
+ * @param value - the supplied value.
+ * @param key - the parameter name, for the error.
+ * @returns the integer.
+ */
+function requiredInteger(value: unknown, key: string): number {
+  const parsed = optionalInteger(value, key)
+  if (parsed === undefined) throw new Error(`${key} must be an integer`)
+  return parsed
 }
 
 /**

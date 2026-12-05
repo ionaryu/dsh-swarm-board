@@ -1,5 +1,7 @@
 # dsh-swarm-board
 
+**English** · [简体中文](https://github.com/ionaryu/dsh-swarm-board/blob/main/README.zh-CN.md) · [한국어](https://github.com/ionaryu/dsh-swarm-board/blob/main/README.ko.md)
+
 ## Summary
 
 DeepSeek Harness can already run several agents, but a conversation has no way to hand one task to a team and watch them work. This plugin adds the missing command: `/swarm <task>` turns the current conversation into a **coordinator**, which splits the task across named members that each run in their own subagent session and coordinate on **one shared board** with `@name` mentions. A member that finishes goes idle instead of away, a mention wakes it again, and its completion notice brings the coordinator back. Every swarm also runs one **auditor**: a member that restates what the user actually asked for and reports where the coordinator's split drifts from it, so a misread task or an unrequested extra is said out loud instead of discovered at the end. A **Swarm** row in the left sidebar opens a live panel for the conversation you are reading: the swarm's title and task, its members with role, state, what each is doing right now and the goal it was given, and the board feed with every failed delivery — all of it rebuilt from the session logs after a reload, because the work was already there.
@@ -38,6 +40,7 @@ In the Web GUI, **Plugins** → **Add plugin** installs a local directory the sa
 | `/swarm <task>` | Starts a swarm. The coordinator gets instructions and splits the task into members. |
 | `/swarm status` | Shows the members, their activity, and the newest board post. |
 | `/swarm stop` | Removes every live member, reports any session it could not confirm stopped, and closes the swarm. |
+| `/swarm approve <planId>` | Approves the pending plan on the user's authority, without stopping the swarm. Only the plan gate registers it. |
 | `/swarm` | Help, plus whether this conversation already owns a swarm. |
 
 One swarm runs per conversation at a time, and only the conversation root can start, inspect, or stop it; a delegated member is refused.
@@ -57,6 +60,17 @@ Every field is optional and validated when the row loads.
 | `provider` | `spawn` | Subagent provider that runs members. It must support `prepareContinuable`; `fork` makes children inherit the conversation. |
 | `maxMembers` | `8` | Live member ceiling for one swarm (1–32). |
 | `auditor` | `true` | Start one `auditor` with every swarm, before the coordinator is instructed, and tell the coordinator to answer its verdicts. `false` starts none and drops that instruction; the role is still addable by hand. A swarm with `maxMembers` < 2 gets none, because the auditor would leave no slot for the work. |
+| `gate` | `off` | `plan` turns on the plan gate: the coordinator submits `swarm_plan` with the exact member briefs, the auditor answers it, and no member starts until the plan is approved. Requires `auditor: true`. |
+| `gateActions` | `always` | How hard the action gate holds the coordinator's own tools while the gate is on: `always`, `until-approved`, or `off`. |
+| `gateActionsAsk` | `false` | Offer an approval prompt instead of a refusal for a gated tool call; without an approval channel it degrades to a refusal. |
+| `extraReadOnlyTools` | `[]` | Extra tool names the action gate treats as read-only. |
+| `approvalAuthority` | `escalation` | `auditor` (its pass is the approval), `user` (a human approves), or `escalation` (the auditor decides, and repeated objections or an unavailable plan go to the user). |
+| `escalationPolicy` | `wait-user` | What an escalation does without a human: wait, or fail the plan immediately (`fail-fast`). |
+| `approvalTimeoutMs` | `600000` | Hard cap on one submitted plan before it is marked unavailable. |
+| `verdictIdleNudgeMs` | `45000` | How long an idle auditor is left alone before the runtime nudges it. |
+| `verdictNudges` | `2` | Nudges before a plan is marked unavailable. |
+| `maxObjections` | `3` | Consecutive objections before the plan escalates to the user. |
+| `rejectAuditorRemoval` | `true` | Refuse `swarm_kill_member` on the auditor while the gate is on: it is what the gate rests on. |
 | `boardLimit` | `200` | Retained board posts per swarm (20–2000); oldest dropped first, and read and status report the window still held and the count dropped. |
 | `maxBriefChars` | `8000` | Longest member brief accepted (200–20000). |
 | `maxTaskChars` | `8000` | Longest swarm task accepted (200–20000). |
@@ -102,11 +116,13 @@ The vendored sources live in `src/client/graph/` and keep their module names (`t
 
 ### Tools
 
-The plugin registers five tools; the coordinator and its members see the same ones, and each call acts on the swarm of the session that makes it.
+The plugin registers seven tools; the coordinator and its members see the same ones, and each call acts on the swarm of the session that makes it. `swarm_plan` and `swarm_verdict` exist in every composition, and refuse themselves when the plan gate is off.
 
 | Tool | Purpose |
 |---|---|
-| `swarm_add_member` | Starts one named member (`name`, `role`, `brief`, optional `model`). Roles are `worker`, `verifier`, `monitor`, and `auditor`; a swarm keeps at most one auditor, and the runtime may already have started it. Coordinator only. |
+| `swarm_add_member` | Starts one named member (`name`, `role`, `brief`, optional `model`). Roles are `worker`, `verifier`, `monitor`, and `auditor`; a swarm keeps at most one auditor, and the runtime may already have started it. With the plan gate on it instead takes (`planId`, `assignmentId`) and starts the approved brief. Coordinator only. |
+| `swarm_plan` | Submits the split for approval: one entry per member with the exact brief it will start with, plus the request words the plan serves. Returns at once; the verdict wakes the coordinator. Coordinator only, plan gate only. |
+| `swarm_verdict` | Answers the live plan: `pass`, or `object` with the user words it violates (`basis`), what diverges (`reason`) and the smallest correction (`fix`). Auditor only, plan gate only. |
 | `swarm_post` | Posts to the board and wakes the members named in `to` or mentioned as `@name`. |
 | `swarm_read` | Reads the newest posts the board still holds, filtered by sequence or by sender and recipient. |
 | `swarm_status` | Shows title, task, members with activity, unreadable branches, and the newest post. |
@@ -120,11 +136,30 @@ The auditor is the one member whose subject is the coordinator rather than the w
 
 It works in two turns of a fixed shape. Its first turn posts a `REQUEST:` restatement of what the user asked for, in the user's terms, followed by a `NOT REQUESTED:` list of what the task does not ask for. Every later turn — one per member the coordinator adds — answers with exactly one line: `AUDIT: pass @<who>`, or `AUDIT: object @<who> — <what diverges> | request: <the words it relies on> | fix: <one line>`. `<who>` names what was judged — a member, or `@lead` for the coordinator's own statement — because an auditor's turns can arrive in a different order than the assignments did, and the coordinator has to know which one a verdict answers. The runtime posts the assignment it is judging as a `swarm` notice addressed to it, so the board shows what was judged next to the verdict.
 
-It cannot block anything: the coordinator alone adds members, and its verdict is a board post. The pressure is that the coordinator is told to answer every `object` — either by changing the assignment or by saying in one line why the objection misreads the request — and that an objection about what the user asked for is a question for the user, not a debate with the auditor. An objection the coordinator ignores is restated once and then dropped, so a wrong verdict costs one post rather than a loop.
+On its own it cannot block anything: the coordinator alone adds members, and its verdict is a board post. The pressure is that the coordinator is told to answer every `object` — either by changing the assignment or by saying in one line why the objection misreads the request — and that an objection about what the user asked for is a question for the user, not a debate with the auditor. An objection the coordinator ignores is restated once and then dropped, so a wrong verdict costs one post rather than a loop. Turning on the plan gate is what gives this role teeth (§[The plan gate](#the-plan-gate)); up to that point it names drift late rather than preventing it.
 
 The runtime is the one that wakes the auditor, once per member that starts, so the coordinator is told not to announce the same assignment on the board as well: a second announcement of one assignment is a second wake, and the auditor answers each wake, which produced two identical `AUDIT: pass @file-writer` lines in a live run before that line existed. The coordinator mentions the auditor to correct an assignment or to answer an objection, not to announce one.
 
 The cost is one auditor turn per member added, plus its first turn. A swarm with `maxMembers` < 2 starts none and reports why in the `/swarm` result instead of failing.
+
+<a id="the-plan-gate"></a>
+### The plan gate
+
+`gate: plan` turns the auditor from a reviewer into a gate. The coordinator no longer adds whoever it likes: it submits `swarm_plan` with one entry per member, each carrying **the exact brief that member will start with**, plus the request words the plan serves. The runtime posts the plan, hands the auditor the full text (not a digest — a board post is bounded, so the wake carries it), and returns immediately; the coordinator ends its turn and the verdict wakes it.
+
+The auditor answers with `swarm_verdict`, a tool rather than prose: the state machine reads the arguments, so a malformed sentence cannot approve anything. `pass` approves the briefs as written; `object` carries the user words the plan violates, what diverges, and the smallest fix, and the coordinator must revise the plan. Every verdict needs a `basis` — the request line it rests on — for both pass and object, so a rubber stamp has to quote something. Objections are counted across revisions, so a plan that keeps coming back is what escalates; `maxObjections` (3) objections send it to the user, who approves with `/swarm approve <planId>` or stops the swarm.
+
+Who approves depends on `approvalAuthority`. `escalation` (the default) and `auditor` let a `pass` approve the plan outright; `auditor` additionally refuses `/swarm approve`, so the human cannot overrule the auditor. `user` makes the auditor's `pass` a recommendation: the plan stays `submitted`, the coordinator is told in its instructions not to start anything yet, and `/swarm approve <planId>` is the only approval — which is also the way to overrule an `object` you disagree with, or a plan the auditor left pending. A plan nobody answers still fails on its timers either way, so a swarm cannot park forever waiting for a human who is not coming.
+
+With `escalationPolicy: fail-fast`, a plan that reaches `maxObjections` becomes `unavailable` instead of `escalated`: a deployment that runs without a human fails visibly rather than waiting for an approval nobody will give.
+
+The auditor holds the **task text** as the standard, not the conversation that follows it. A scope change the user asks for mid-swarm does not travel to the auditor's context: when the coordinator folds it into a new plan, the auditor judges it against the request and objects — which is what a live run showed, where the objection quoted the coordinator's own basis line back as "not the user's request". Raising the scope is therefore an explicit act: the user approves the plan (`/swarm approve <planId>`) or starts a new swarm with the new task.
+
+Nothing waits inside a tool call. A submitted plan gets two timers: an idle nudge (`verdictIdleNudgeMs`, at most `verdictNudges`) and a hard cap (`approvalTimeoutMs`), after which the plan is `unavailable` and the coordinator is told to revise or ask the user. A late verdict for a superseded plan is refused (`PLAN_SUPERSEDED`), an assignment starts once (`ASSIGNMENT_CONSUMED`), and the auditor cannot be removed while the gate is on (`AUDITOR_PROTECTED`) because it is what the gate rests on.
+
+The gate also holds the coordinator's own tools. While the gate is on, `tools/pre-execute` — the harness's shared policy waterfall — refuses the coordinator's mutating calls, so it cannot simply write the change itself while the plan is pending (`gateActions: always`), or until the plan is approved (`until-approved`), or not at all (`off`). The gate registers **prepended**, so it judges before any other policy in the chain rather than after it; that ordering is relative to load order, since cordis has one `prepend` and no numeric priority. Classification is an allowlist owned here: readers pass, this plugin's own `swarm_*` tools pass, and anything the plugin has never heard of — a new harness tool, an MCP server's tool — counts as a mutation. `extraReadOnlyTools` extends the reader set, and `gateActionsAsk: true` turns a refusal into an approval prompt (which degrades to a refusal when no approval channel is composed).
+
+Plan state lives in memory only. It survives a plugin reload and is gone after a host restart, and that is safe because child agents are not resident after a restart: nothing runs until something wakes it, and a new member needs a new plan. A member that already had an approved brief keeps running under that brief when woken — its later instructions are not thereby approved.
 
 `swarm_post` records what each delivery returned: the recipient's name and session id, `delivered` or `failed`, and on failure the harness error code with a short reason. The result repeats that record, so silence never looks like success — a post that reached nobody says so, a post addressed only to its own sender says it woke nobody, and a mention of an unknown name or of a removed member is reported rather than delivered. `swarm_read` and `swarm_status` append the same failure note to the post they show. A post with no recipients stays on the board and wakes nobody.
 
@@ -180,7 +215,7 @@ The panel's copy is localized through the client locale service in English and K
 
 `src/command.ts` owns `/swarm`. Starting a swarm creates the records in `src/store.ts` and submits the coordinator brief with `agent.steer`, so the command itself creates no model turn and the coordinator work is an ordinary conversation step. `status` and `stop` read or tear down the same records without submitting anything, including a swarm rebuilt from the catalog after a reload.
 
-`src/tools.ts` implements the five tools over the public subagent service. `swarm_add_member` checks the provider, the name, the member ceiling, and the tree's free subagent slots, then calls `ctx.subagents.startActivation` with `delivery: 'parent'`, so the coordinator receives the runtime's own completion notice; the returned activation is retained so removal can `interrupt` and `dispose` it. `swarm_post` numbers the post, resolves recipients in `src/mentions.ts`, delivers one message per recipient with `ctx.subagents.sendMessage`, and stores the per-recipient outcome on the post. `swarm_read` fits the selected posts to `maxReadChars` before rendering them.
+`src/tools.ts` implements the seven tools over the public subagent service. `swarm_add_member` checks the provider, the name, the member ceiling, and the tree's free subagent slots, then calls `ctx.subagents.startActivation` with `delivery: 'parent'`, so the coordinator receives the runtime's own completion notice; the returned activation is retained so removal can `interrupt` and `dispose` it. `swarm_post` numbers the post, resolves recipients in `src/mentions.ts`, delivers one message per recipient with `ctx.subagents.sendMessage`, and stores the per-recipient outcome on the post. `swarm_read` fits the selected posts to `maxReadChars` before rendering them.
 
 `src/runtime.ts` maps a calling session to its swarm: the coordinator by the swarm's owner id, a member by its recorded child id. When this process has no record, the swarm is rebuilt from the subagent catalog the coordinator's session owns: `rootOf` resolves the live tree root, `listDescendants` reads that root's `subagentCatalog` projection without loading an Agent, and only direct children labelled `worker`, `verifier`, `monitor`, or `auditor` become members. The rebuild needs at least one such child and never starts or wakes anyone. A module-scope record of stopped tree roots and removed sessions keeps recovery from undoing a `/swarm stop` or a removal inside the same process, because the catalog itself is append-only and still lists both.
 
@@ -203,7 +238,7 @@ The plugin keeps no runtime import of a harness package. Messages are built with
 
 #### What the model sees
 
-`/swarm <task>` submits one user-role message attributed to the plugin: the swarm title, the task verbatim, and the coordination rules (one member per non-colliding piece, brief format, one verifier per two to four workers that must name the command it ran and that command's exit status, board-only communication, end the turn instead of polling, one consolidated report), plus the membership rules `swarm_add_member` enforces: the name rule, the live-member ceiling, and the one-auditor rule. When an auditor started, the brief also names it, states that its `AUDIT:` lines must be answered, and says that a restatement of the request which differs from the coordinator's own reading is a question for the user. Later turns arrive as relay messages from members, as the runtime's completion notices, and as tool results.
+`/swarm <task>` submits one user-role message attributed to the plugin: the swarm title, the task verbatim, and the coordination rules (one member per non-colliding piece, brief format, one verifier per two to four workers that must name the command it ran and that command's exit status, board-only communication, end the turn instead of polling, one consolidated report), plus the membership rules `swarm_add_member` enforces: the name rule, the live-member ceiling, and the one-auditor rule. When an auditor started, the brief also names it, states that its `AUDIT:` lines must be answered, and says that a restatement of the request which differs from the coordinator's own reading is a question for the user. With `gate: plan` it also replaces the add-member rules with the plan rules: submit the exact briefs with `swarm_plan` and end the turn, start only approved assignments by id, revise on `object`, and treat its own mutating tools as refused until the plan is approved — plus, under `approvalAuthority: user`, the wait for `/swarm approve`. Later turns arrive as relay messages from members, as the runtime's completion notices, and as tool results.
 
 #### Token effect
 
@@ -231,11 +266,11 @@ Independent of the parent's prefix.
 
 #### What the model sees
 
-Five schemas with one line of behavior and parameter rules on the parameters. Results are text: delivery outcomes, board pages, status lines with their unreadable branches, and removal reports.
+Seven schemas with one line of behavior and parameter rules on the parameters. Results are text: delivery outcomes, board pages, status lines with their unreadable branches, and removal reports.
 
 #### Token effect
 
-Five schemas per request for agents in a swarm; there is no system-prompt section.
+Seven schemas per request for agents in a swarm; there is no system-prompt section.
 
 ## Known Limitations and Deferred Work
 
@@ -244,7 +279,7 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 - **The board is one file per conversation, and the catalog is still the membership fallback.** The file holds membership, the board and the closed flag, so a restart resumes exactly where the swarm stopped; a conversation whose file is gone falls back to the subagent catalog, which needs a live tree root and at least one direct child labelled `worker`, `verifier`, `monitor`, or `auditor`. That fallback rebuilds membership only: its title and task are placeholders, every brief is the recovery placeholder, and its board is empty until members post again. The per-process memory that keeps a stop from reviving a swarm is still memory, so a host restart relies on the saved closed flag instead. A file the process cannot write is a warning, and that swarm simply does not persist.
 - **Member names stay reserved in the conversation.** A member's child session outlives its swarm, and the catalog never forgets a name, so adding a second member with a name an earlier swarm here used is refused with an explicit message; pick another name.
 - **No automatic monitor.** The `monitor` role exists and is briefed, but nothing wakes it on a quiet board; the coordinator must mention it.
-- **The auditor cannot stop anything.** Its verdict is a board post the coordinator may ignore, and the plugin has no hook on the coordinator's own file and shell tools, so an unrequested edit is not blocked — it is named, late. A gate that refuses a swarm action until the auditor approves it is the next step, not this version. Two more edges belong here: the auditor judges assignments, not the coordinator's final report to the user, and its `AUDIT:` line is prose the runtime never parses, so a malformed verdict costs a turn rather than a refusal.
+- **The auditor only bites when the gate is on.** With `gate: off` its verdict is a board post the coordinator may ignore: the plugin names drift late rather than blocking it. With `gate: plan` it holds the member start and the coordinator's mutating tools, but three edges remain. It judges plans and assignments, not the coordinator's final report to the user. Its per-assignment `AUDIT:` line is prose the runtime never parses, so a malformed verdict costs a turn rather than a refusal (only the plan verdict, a tool call, is structural). And a coordinator that already holds an approved brief can still send that member instructions outside it — `sendMessage` is the orchestration itself, so that boundary stays with the auditor's reading rather than with a refusal.
 - **Stopping a swarm does not undo a member's in-flight work.** `interrupt` is fire-and-return: the cancel signal is issued before the stop returns, but the member keeps running until it observes it, so a write already in flight can land after the result reports every member removed. The files are the member's work, not the plugin's, and nothing here reverts them — check the working tree after a stop if the swarm was mid-edit.
 - **Members share the workspace.** No per-member working copies are created, so overlapping edits collide exactly as they would with parallel subagents.
 - **Board tools must reach the member's preset.** The plugin registers them at profile scope, which every agent inherits; a member preset that restricts tools would leave the member unable to post, and it would fall back to its final summary in the completion notice.
@@ -255,4 +290,4 @@ Five schemas per request for agents in a swarm; there is no system-prompt sectio
 - **The panel stops but does not start or post.** The **Stop** action is the only mutation, and it stops through the host's own user authority rather than an agent in the target's ancestry: the request was admitted by the host's credential policy and carries no Agent, so it does not go through the tool's ancestry check. `/swarm <task>` and the tools remain the way to start a swarm or talk on its board. A post's text is bounded to 800 characters for the wire (the panel asks for that bound) and a cut post is marked, so reading the rest means opening the conversation.
 - **The panel needs a web server and a signed-in browser peer.** A headless composition keeps the tools and the command and simply has no row. A profile that composes no authentication provider refuses the route's `required` policy, and the panel says so instead of the plugin weakening the route.
 - **`boardLimit` is fixed for the life of the host process**, because the store outlives a plugin reload by design; changing it takes a host restart.
-- **Deferred work, not present in this version:** an auditor gate that refuses the next swarm action until the auditor approves it, instead of reporting after the fact; a wake budget, so a coordinator that adds eight members costs eight auditor turns rather than a coalesced one; refusal of overlapping write scopes at add time, so no-touch rules stop being brief text; per-worker worktrees; a wait that parks a member at zero idle tokens until a mention arrives; a verifier command gate that refuses a completion naming no command and exit status; and lazy tool surfacing that registers the five tools only once a swarm starts.
+- **Deferred work, not present in this version:** the plan state in the panel (the board and `swarm_status` show it, the panel does not yet), per-assignment approval so a single bad brief does not need a whole new plan, path-level verification of a worker's writes against its brief, a wake budget so a coordinator that adds eight members costs eight auditor turns rather than a coalesced one, refusal of overlapping write scopes at add time, per-worker worktrees, a wait that parks a member at zero idle tokens until a mention arrives, a verifier command gate that refuses a completion naming no command and exit status, and lazy tool surfacing that registers the seven tools only once a swarm starts.

@@ -4,7 +4,7 @@
  * `/swarm <task>` turns the conversation into a swarm coordinator: it splits
  * the task across named members, each running in its own subagent session, and
  * they coordinate on one shared board with `@name` mentions. The coordinator
- * and every member get the same five tools, scoped by the session they run in.
+ * and every member get the same seven tools, scoped by the session they run in.
  *
  * The panel's browser half reads one route this fiber registers; the route is
  * read-only and exists only where a web server is composed.
@@ -18,8 +18,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-tools'
+import { registerActionGate } from './action-gate.ts'
 import { createSwarmCommand } from './command.ts'
 import { resolveConfig } from './config.ts'
+import { registerConfigProblem } from './problem.ts'
 import { SwarmFiles } from './persist.ts'
 import { logWarn, type SwarmRuntime } from './runtime.ts'
 import { SwarmStore } from './store.ts'
@@ -49,7 +52,16 @@ let sharedStore: SwarmStore | undefined
  * @returns when the plugin is ready.
  */
 export function apply(ctx: Context, config?: unknown): void {
-  const resolved = resolveConfig(config)
+  let resolved: ReturnType<typeof resolveConfig>
+  try {
+    resolved = resolveConfig(config)
+  } catch (error) {
+    // A throw here would leave the composition with nothing registered and no
+    // explanation anywhere the user looks; the degraded surface reports the
+    // exact validation message from `/swarm` and from the panel instead.
+    registerConfigProblem(ctx, error)
+    return
+  }
   // The first row's board limit owns the process-wide retention; changing it
   // takes a host restart, which the README states.
   sharedStore ??= new SwarmStore({ boardLimit: resolved.boardLimit, now: () => Date.now() })
@@ -69,6 +81,11 @@ export function apply(ctx: Context, config?: unknown): void {
   if (files !== undefined) void files.prune()
 
   for (const tool of createSwarmTools(runtime)) ctx.tools.register(tool)
+
+  // The action gate rides the shared tool-execution waterfall, so it only
+  // exists where a plan gate does: turning it on must not silently change how
+  // every other conversation's tool calls behave.
+  if (resolved.gate === 'plan') registerActionGate(ctx, runtime)
 
   // Command surfaces exist in interactive Hosts only; a headless composition
   // still gets the tools, and the command appears when a registry is composed.

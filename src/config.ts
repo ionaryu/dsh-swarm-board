@@ -24,6 +24,34 @@ export interface ResolvedConfig {
    * automatically and does not brief the coordinator about one.
    */
   readonly auditor: boolean
+  /**
+   * Plan gate: members start only from an approved plan.
+   *
+   * `off` keeps the coordinator free to add members directly. `plan` requires
+   * `swarm_plan` approval from the auditor, and lets the action gate deny the
+   * coordinator's mutating tool calls.
+   */
+  readonly gate: 'off' | 'plan'
+  /** How hard the action gate holds the coordinator's mutating tools. */
+  readonly gateActions: 'off' | 'until-approved' | 'always'
+  /** Offer an approval prompt instead of a refusal for gated tool calls. */
+  readonly gateActionsAsk: boolean
+  /** Extra tool names the action gate treats as read-only. */
+  readonly extraReadOnlyTools: readonly string[]
+  /** Who may bless a plan. */
+  readonly approvalAuthority: 'auditor' | 'user' | 'escalation'
+  /** What an escalation does without a human. */
+  readonly escalationPolicy: 'wait-user' | 'fail-fast'
+  /** Hard cap on one submitted plan before it is unavailable. */
+  readonly approvalTimeoutMs: number
+  /** How long the auditor may sit idle on a submitted plan before a nudge. */
+  readonly verdictIdleNudgeMs: number
+  /** How many nudges before the plan is unavailable. */
+  readonly verdictNudges: number
+  /** Consecutive objections that escalate a plan to the user. */
+  readonly maxObjections: number
+  /** Refuse removal of the auditor while the gate is on. */
+  readonly rejectAuditorRemoval: boolean
   /** Retained board posts per swarm; oldest dropped first. */
   readonly boardLimit: number
   /** Longest member brief accepted. */
@@ -55,6 +83,17 @@ const KEYS = [
   'provider',
   'maxMembers',
   'auditor',
+  'gate',
+  'gateActions',
+  'gateActionsAsk',
+  'extraReadOnlyTools',
+  'approvalAuthority',
+  'escalationPolicy',
+  'approvalTimeoutMs',
+  'verdictIdleNudgeMs',
+  'verdictNudges',
+  'maxObjections',
+  'rejectAuditorRemoval',
   'boardLimit',
   'maxBriefChars',
   'maxTaskChars',
@@ -103,6 +142,22 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
     provider: text(input.provider, 'provider') ?? 'spawn',
     maxMembers: integer(input.maxMembers, 'maxMembers', 8, 1, 32),
     auditor: optionalBoolean(input.auditor, 'auditor') ?? true,
+    gate: choice(input.gate, 'gate', ['off', 'plan'], 'off'),
+    gateActions: choice(input.gateActions, 'gateActions', ['off', 'until-approved', 'always'], 'always'),
+    gateActionsAsk: optionalBoolean(input.gateActionsAsk, 'gateActionsAsk') ?? false,
+    extraReadOnlyTools: stringList(input.extraReadOnlyTools, 'extraReadOnlyTools'),
+    approvalAuthority: choice(
+      input.approvalAuthority,
+      'approvalAuthority',
+      ['auditor', 'user', 'escalation'],
+      'escalation',
+    ),
+    escalationPolicy: choice(input.escalationPolicy, 'escalationPolicy', ['wait-user', 'fail-fast'], 'wait-user'),
+    approvalTimeoutMs: integer(input.approvalTimeoutMs, 'approvalTimeoutMs', 600_000, 5_000, 3_600_000),
+    verdictIdleNudgeMs: integer(input.verdictIdleNudgeMs, 'verdictIdleNudgeMs', 45_000, 1_000, 600_000),
+    verdictNudges: integer(input.verdictNudges, 'verdictNudges', 2, 0, 10),
+    maxObjections: integer(input.maxObjections, 'maxObjections', 3, 1, 20),
+    rejectAuditorRemoval: optionalBoolean(input.rejectAuditorRemoval, 'rejectAuditorRemoval') ?? true,
     boardLimit: integer(input.boardLimit, 'boardLimit', 200, 20, 2000),
     maxBriefChars: integer(input.maxBriefChars, 'maxBriefChars', 8000, 200, 20000),
     maxTaskChars: integer(input.maxTaskChars, 'maxTaskChars', 8000, 200, 20000),
@@ -128,6 +183,39 @@ function optionalBoolean(value: unknown, key: string): boolean | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'boolean') throw invalid(`${key} must be true or false`)
   return value
+}
+
+/**
+ * Read one enumerated string.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @param options - the accepted values, in documented order.
+ * @param fallback - the value used when the key is omitted.
+ * @returns the configured value, or the default.
+ */
+function choice<T extends string>(value: unknown, key: string, options: readonly T[], fallback: T): T {
+  if (value === undefined) return fallback
+  if (typeof value !== 'string' || !(options as readonly string[]).includes(value)) {
+    throw invalid(`${key} must be one of ${options.join(', ')}`)
+  }
+  return value as T
+}
+
+/**
+ * Read an optional list of non-empty strings.
+ * @param value - the configured value.
+ * @param key - the configuration key, for the error.
+ * @returns the trimmed entries, or an empty list when the key is omitted.
+ */
+function stringList(value: unknown, key: string): readonly string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw invalid(`${key} must be a list of non-empty strings`)
+  return value.map((entry) => {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      throw invalid(`${key} must be a list of non-empty strings`)
+    }
+    return entry.trim()
+  })
 }
 
 /**

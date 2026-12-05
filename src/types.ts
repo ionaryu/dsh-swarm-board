@@ -94,4 +94,62 @@ export interface Swarm {
   readonly restored: boolean
   /** Unreadable catalog branches the recovery read reported. */
   readonly unreadable?: readonly UnreadableBranch[]
+  /** The approved work plan, when the plan gate is on. */
+  plan?: SwarmPlan
+}
+
+/** Where one plan stands. `none` is represented by an absent plan. */
+export type PlanState = 'submitted' | 'approved' | 'objected' | 'escalated' | 'unavailable'
+
+/** One assignment the coordinator asks the auditor to approve. */
+export interface PlanAssignment {
+  /** Plan-local id the coordinator reuses when it revises an assignment. */
+  readonly id: string
+  readonly name: string
+  readonly role: MemberRole
+  /** The exact brief the member will start with; the approved text is what gets injected. */
+  readonly brief: string
+  /** `pending` until the member is started, then `spawned`, then `closed` when removed. */
+  status: 'pending' | 'spawned' | 'closed'
+}
+
+/** The auditor's answer to one plan. */
+export interface PlanVerdict {
+  readonly verdict: 'pass' | 'object'
+  /** The user's words the verdict rests on. */
+  readonly basis: string
+  readonly reason?: string
+  readonly fix?: string
+  readonly at: number
+  /** Board name of the auditor that answered. */
+  readonly by: string
+}
+
+/** One plan under review, and how far it got. */
+export interface SwarmPlan {
+  /** Monotonic per swarm; a late verdict for an older plan is refused. */
+  readonly planId: number
+  state: PlanState
+  /** The coordinator's stated ground in the user's request. */
+  readonly basis: string
+  readonly assignments: PlanAssignment[]
+  /** Consecutive objections against this plan. */
+  objections: number
+  readonly submittedAt: number
+  verdict?: PlanVerdict
+  /** Why the plan is unavailable, when it is. */
+  unavailable?: string
+  /** How many idle nudges the runtime sent the auditor. */
+  nudges: number
+}
+
+/**
+ * Scheduling seam for the plan gate.
+ *
+ * The gate schedules an idle nudge and a hard cap per submitted plan. Tests
+ * supply their own implementation so a nudge can be fired without waiting.
+ */
+export interface GateTimers {
+  setTimeout(callback: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
 }

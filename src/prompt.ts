@@ -48,6 +48,12 @@ export function coordinatorBrief(input: {
   readonly provider: string
   /** Board name of the auditor the runtime started, when it started one. */
   readonly auditor?: string
+  /** Plan gate settings, when the gate is on. */
+  readonly gate?: {
+    readonly maxObjections: number
+    /** `user` means only the user approves, so a pass is not permission to start. */
+    readonly approvalAuthority: 'auditor' | 'user' | 'escalation'
+  }
 }): string {
   return [
     `Swarm "${input.title}" is now running in this conversation, and you are its coordinator.`,
@@ -60,6 +66,15 @@ export function coordinatorBrief(input: {
     '- Give each file, package, or investigation track its own member, named after what it owns (`parser`, `api-tests`, `docs`).',
     '- A brief states what the member owns, what it must not touch, and what done means. Members start with no memory of this conversation, so put everything they need in the brief.',
     '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.',
+    ...(input.gate === undefined ? [] : [
+      '- This swarm is gated: you do not add members directly. `swarm_plan` carries the exact brief every member will start with, plus the user words the plan serves. The runtime posts it and wakes @auditor; end your turn, and the verdict wakes you.',
+      '- On `pass`, start each approved assignment with `swarm_add_member({planId, assignmentId})`. The brief is fixed by the plan, so there is no way to add one. '
+      + `On \`object\`, revise the plan with the auditor's \`fix\`; after ${input.gate.maxObjections} objections the plan goes to the user.`,
+      '- While a plan is submitted or objected, your own mutating tools are refused. The approved members run the work.',
+      ...(input.gate.approvalAuthority === 'user'
+        ? ['- This swarm approves plans by the user alone: when the auditor passes, the plan still waits, and the user runs `/swarm approve <planId>`. Do not try to start a member before that arrives.']
+        : []),
+    ]),
     ...(input.auditor === undefined ? [] : [
       `- @${input.auditor} is the auditor, and it is already running. It restates the user's request in the user's own terms, then posts one \`AUDIT:\` line for every assignment you announce, naming the member it judged: \`pass\`, or \`object\` with the request words it relies on. `
       + 'The runtime hands it each assignment the moment that member starts, so do not announce the same assignment on the board: every wake costs one more verdict, and a second announcement of one assignment makes it judge that assignment twice. Mention it only to correct an assignment or to answer an objection. '
@@ -109,6 +124,7 @@ export function memberBrief(input: {
       'Every later turn: post exactly one line — `AUDIT: pass @<who>` when the thing in front of you serves the request and adds nothing, or `AUDIT: object @<who> — <what diverges> | request: <the words it relies on> | fix: <one line>`. `<who>` is the member whose assignment you judged, or `@lead` for the coordinator\'s own statement: name exactly one, because your turns can arrive in a different order than the assignments did and the coordinator has to know which one you answered. Then end your turn; a pass needs no explanation.',
       'Object when the coordinator reads the task as something the user did not ask for, when a member is handed work the request never mentioned, or when a requirement in the request has no owner. Do not object to how the work is done, to its style, or to a preference of your own: an auditor that invents requirements is the same failure in the other direction.',
       'Restate an ignored objection once, with the request line it relies on and the same `@<who>`, then drop it; never repeat an item a third time. That line is your whole report, so do not also write the completion report the rules above ask for.',
+      'When the runtime hands you a plan, answer it with `swarm_verdict`, not with a board post: `pass`, or `object` with the user words it violates (`basis`), what diverges (`reason`) and the smallest correction (`fix`). Approve the briefs as written — what you pass is exactly what the member starts with, and no later turn re-reads it.',
     ],
   }
   const roster = input.roster.length === 0
@@ -279,6 +295,8 @@ export interface StatusReport {
   readonly unreadable?: readonly UnreadableBranch[]
   /** Longest post text shown before it is cut. */
   readonly maxChars: number
+  /** One line describing the plan, when the swarm has one. */
+  readonly plan?: string
 }
 
 /**
@@ -304,6 +322,7 @@ export function formatStatus(swarm: Swarm, report: StatusReport): string {
   const lines = [
     `Swarm "${swarm.title}" — ${members.length} member${members.length === 1 ? '' : 's'}, ${flags.join(', ')}.`,
     `Task: ${clip(swarm.task.replace(/\s+/g, ' ').trim(), 400)}`,
+    ...(report.plan === undefined ? [] : [report.plan]),
     '',
     `@${COORDINATOR_NAME} (coordinator) — this conversation`,
   ]

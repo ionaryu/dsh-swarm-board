@@ -12,6 +12,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import { startSwarmAuditor, type AuditorStart } from './audit.ts'
+import { approvePlan, planStatusLine } from './gate.ts'
 import { swarmMessage } from './message.ts'
 import { coordinatorBrief, formatStatus, titleFromTask } from './prompt.ts'
 import {
@@ -38,7 +39,7 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
   return {
     name: 'swarm',
     description: 'Start a swarm: a coordinator splits the task across named members that coordinate on a shared board',
-    input: { hint: '<task> | status | stop' },
+    input: { hint: '<task> | status | stop | approve <planId>' },
     async handler({ agent, rawInput, signal }) {
       const request = rawInput.trim()
 
@@ -50,13 +51,32 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       if (request === 'status') {
         const swarm = await resolveSwarm(runtime, agent)
         if (swarm === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
-        return { kind: 'success', text: formatStatus(swarm, await memberActivity(runtime, swarm)) }
+        const report = await memberActivity(runtime, swarm)
+        const plan = planStatusLine(swarm)
+        return { kind: 'success', text: formatStatus(swarm, plan === undefined ? report : { ...report, plan }) }
       }
       if (request === 'stop') {
         const swarm = await resolveSwarm(runtime, agent)
         if (swarm === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
         if (swarm.closed) return { kind: 'success', text: `Swarm "${swarm.title}" is already stopped.` }
         return { kind: 'success', text: stopText(swarm, await stopSwarm(runtime, swarm, { kind: 'ancestor', agent })) }
+      }
+      if (request === 'approve' || request.startsWith('approve ')) {
+        const swarm = await resolveSwarm(runtime, agent)
+        if (swarm === undefined) return { kind: 'success', text: 'No swarm in this conversation.' }
+        if (swarm.closed) return { kind: 'success', text: `Swarm "${swarm.title}" is already stopped.` }
+        const planId = Number.parseInt(request.slice('approve'.length).trim(), 10)
+        if (!Number.isInteger(planId)) {
+          return {
+            kind: 'error',
+            text: 'Use `/swarm approve <planId>` with the plan number `/swarm status` shows.',
+          }
+        }
+        try {
+          return { kind: 'success', text: await approvePlan(runtime, swarm, agent, planId, signal) }
+        } catch (error) {
+          return { kind: 'error', text: `Could not approve plan #${planId}: ${errorText(error)}` }
+        }
       }
 
       const existing = await resolveSwarm(runtime, agent)
@@ -75,6 +95,12 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       }
       if (!isCoordinatorRoot(runtime, agent)) {
         return { kind: 'error', text: 'Only a conversation root can start a swarm; a delegated member cannot.' }
+      }
+      if (runtime.config.gate === 'plan' && !runtime.config.auditor) {
+        return {
+          kind: 'error',
+          text: 'The plan gate needs an auditor to judge plans: set `auditor: true`, or turn `gate` off.',
+        }
       }
 
       const title = titleFromTask(request)
@@ -101,6 +127,14 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
             maxMembers: runtime.config.maxMembers,
             provider: runtime.config.provider,
             ...(auditor.member === undefined ? {} : { auditor: auditor.member.name }),
+            ...(runtime.config.gate === 'plan'
+              ? {
+                  gate: {
+                    maxObjections: runtime.config.maxObjections,
+                    approvalAuthority: runtime.config.approvalAuthority,
+                  },
+                }
+              : {}),
           }),
           { form: 'instructions' },
         ))
@@ -199,6 +233,13 @@ function usage(runtime: SwarmRuntime, existing: Swarm | undefined): string {
     '- `/swarm <task>` starts a swarm for this conversation.',
     '- `/swarm status` shows members, activity, and the newest post.',
     '- `/swarm stop` stops every member and ends the swarm.',
+    ...(runtime.config.gate === 'plan'
+      ? [
+          '- `/swarm approve <planId>` approves the pending plan on your authority, without stopping the swarm.',
+          '',
+          'The plan gate is on: the coordinator submits a plan with the exact member briefs, the auditor answers it, and no member starts until the plan is approved.',
+        ]
+      : []),
     '',
     `Members run on the "${runtime.config.provider}" subagent provider, at most ${runtime.config.maxMembers} at once.`,
   ]
