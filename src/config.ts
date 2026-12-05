@@ -14,8 +14,16 @@ import { isAbsolute, join } from 'node:path'
 export interface ResolvedConfig {
   /** Subagent provider name that runs each member (`spawn`, `fork`, or an external one). */
   readonly provider: string
-  /** Live member ceiling for one swarm, including verifiers and monitors. */
+  /** Live member ceiling for one swarm, including the auditor, verifiers, and monitors. */
   readonly maxMembers: number
+  /**
+   * Start one `auditor` with every swarm, before the coordinator is instructed.
+   *
+   * The auditor has no veto; it restates the user's request and reports where
+   * the coordinator's split drifts from it. Turning this off starts no auditor
+   * automatically and does not brief the coordinator about one.
+   */
+  readonly auditor: boolean
   /** Retained board posts per swarm; oldest dropped first. */
   readonly boardLimit: number
   /** Longest member brief accepted. */
@@ -46,6 +54,7 @@ export interface ResolvedConfig {
 const KEYS = [
   'provider',
   'maxMembers',
+  'auditor',
   'boardLimit',
   'maxBriefChars',
   'maxTaskChars',
@@ -93,6 +102,7 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   return {
     provider: text(input.provider, 'provider') ?? 'spawn',
     maxMembers: integer(input.maxMembers, 'maxMembers', 8, 1, 32),
+    auditor: optionalBoolean(input.auditor, 'auditor') ?? true,
     boardLimit: integer(input.boardLimit, 'boardLimit', 200, 20, 2000),
     maxBriefChars: integer(input.maxBriefChars, 'maxBriefChars', 8000, 200, 20000),
     maxTaskChars: integer(input.maxTaskChars, 'maxTaskChars', 8000, 200, 20000),

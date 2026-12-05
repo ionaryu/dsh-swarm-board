@@ -7,7 +7,7 @@
  * @module dsh-swarm-board/mentions
  */
 
-import type { SwarmMember } from './types.ts'
+import type { MemberRole, SwarmMember } from './types.ts'
 
 /** The coordinator's board name; the harness names every subagent-tree root `lead`. */
 export const COORDINATOR_NAME = 'lead'
@@ -15,8 +15,21 @@ export const COORDINATOR_NAME = 'lead'
 /** How a member may be addressed in addition to `lead`. */
 const COORDINATOR_ALIASES = new Set(['lead', 'coordinator'])
 
+/**
+ * Group token → the role that token addresses.
+ *
+ * The board's vocabulary is one entry per role, so a role added to
+ * {@link MemberRole} is addressed by a group token in the same change.
+ */
+const GROUP_ROLES: Readonly<Record<string, MemberRole>> = {
+  workers: 'worker',
+  verifiers: 'verifier',
+  monitors: 'monitor',
+  auditors: 'auditor',
+}
+
 /** Structured audiences a mention may reach in one token. */
-const GROUP_ALIASES = new Set(['all', 'everyone', 'workers', 'verifiers', 'monitors'])
+const GROUP_ALIASES = new Set(['all', 'everyone', ...Object.keys(GROUP_ROLES)])
 
 /**
  * The name runtime notices are posted from. It is not a member name: reserving
@@ -146,9 +159,7 @@ export function resolveRecipients(input: RecipientInput): RecipientResolution {
       }
       continue
     }
-    const group = name === 'workers'
-      ? 'worker'
-      : name === 'verifiers' ? 'verifier' : name === 'monitors' ? 'monitor' : undefined
+    const group = GROUP_ROLES[name]
     if (group !== undefined) {
       for (const member of input.members) {
         if (member.role === group && member.state !== 'killed') add(member.name)

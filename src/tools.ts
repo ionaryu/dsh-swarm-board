@@ -8,10 +8,9 @@
  * @module dsh-swarm-board/tools
  */
 
-import type { AgentOptions } from '@deepseek-ai/dsh-agent'
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { ResolvedConfig } from './config.ts'
+import { wakeAuditor } from './audit.ts'
+import { deliverPost } from './deliver.ts'
 import {
   COORDINATOR_NAME,
   memberNameProblem,
@@ -19,20 +18,17 @@ import {
   resolveRecipients,
   type RecipientResolution,
 } from './mentions.ts'
+import { startMember, takenNames } from './member.ts'
 import {
   boardHeader,
-  boundReason,
   formatBoard,
   formatPost,
   formatStatus,
-  memberBrief,
   summarizeDelivery,
   type BoardPage,
 } from './prompt.ts'
 import {
-  asSessionId,
-  errorCode,
-  errorText,
+  auditorOf,
   liveMembers,
   logWarn,
   memberActivity,
@@ -41,12 +37,11 @@ import {
   requireAgent,
   requireCoordinator,
   requireMemberSwarm,
-  rowName,
   stopMember,
   type StopOutcome,
   type SwarmRuntime,
 } from './runtime.ts'
-import type { BoardPost, DeliveryOutcome, MemberRole, Swarm } from './types.ts'
+import type { BoardPost, MemberRole, Swarm } from './types.ts'
 
 /** The text-only result definition every swarm tool shares. */
 const textOutput: ToolDefinition['output'] = {
@@ -103,7 +98,8 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
     name: 'swarm_add_member',
     description:
       'Add a named member to the current swarm and start its first turn. The member runs in its own subagent session '
-      + 'with a clean context, so its brief must carry everything it needs. Only the swarm coordinator may add members.',
+      + 'with a clean context, so its brief must carry everything it needs. Only the swarm coordinator may add members. '
+      + 'A swarm keeps at most one auditor, and the runtime may already have started it.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -115,8 +111,8 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
         },
         role: {
           type: 'string',
-          enum: ['worker', 'verifier', 'monitor'],
-          description: 'worker carries out the piece; verifier reads the work and runs the checks; monitor stays idle until the board goes quiet. Defaults to worker.',
+          enum: ['worker', 'verifier', 'monitor', 'auditor'],
+          description: 'worker carries out the piece; verifier reads the work and runs the checks; monitor stays idle until the board goes quiet; auditor compares the split with the user\'s request and reports drift, at most one. Defaults to worker.',
         },
         brief: {
           type: 'string',
@@ -150,19 +146,33 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       if (swarm.members.has(name)) {
         throw new Error(`@${name} is already a member of this swarm; pick another name`)
       }
+      // One auditor per swarm: a second one would judge the same split twice and
+      // spend a member slot the work needs. A removed auditor frees the role,
+      // not its name, so replacement work still takes a new name.
+      if (role === 'auditor' && auditorOf(swarm) !== undefined) {
+        throw new Error(
+          'this swarm already has an auditor; one auditor reports on the coordinator, and its verdicts are on the board',
+        )
+      }
       // The limit is checked before the reservation, so a burst of calls is
       // refused in arrival order: reserving first would let a later call win
       // and refuse a caller that was inside the limit when it arrived.
+      //
+      // A name stops being a reservation the moment its member is recorded, and
+      // that happens before the join is saved. Counting a reservation whose
+      // member already exists would charge one join to the limit twice and
+      // refuse an add that fits while the file is being written.
       const live = liveMembers(swarm)
-      if (live.length + pending.size >= runtime.config.maxMembers) {
+      const starting = [...pending].filter(pendingName => !swarm.members.has(pendingName))
+      if (live.length + starting.length >= runtime.config.maxMembers) {
         throw new Error(
-          `this swarm already has ${live.length + pending.size} members running or starting (maxMembers); `
+          `this swarm already has ${live.length + starting.length} members running or starting (maxMembers); `
           + 'remove one or wait for a start to finish before adding another',
         )
       }
       pending.add(name)
       try {
-        if ((await takenNames(runtime, swarm)).has(name)) {
+        if ((await takenNames(runtime, swarm.coordinatorId)).has(name)) {
           throw new Error(
             `@${name} is already carried by a subagent in this conversation's tree, such as a member of an earlier swarm here. `
             + 'That catalog is append-only, so removing a member never frees its name; use a different name.',
@@ -173,71 +183,21 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
           throw new Error(`every subagent slot is busy (${capacity.running}/${capacity.limit}); wait for a member to settle before adding another`)
         }
 
-        const agentOptions = childAgentOptions(runtime.config, model)
-        const activation = await runtime.ctx.subagents.startActivation({
-          provider: swarm.provider,
-          label: role,
-          name,
-          parent: agent,
-          signal: exec.signal,
-          delivery: 'parent',
-          prompt: [{
-            type: 'text',
-            text: memberBrief({
-              name,
-              role,
-              title: swarm.title,
-              task: swarm.task,
-              brief,
-              roster: live.map(member => ({ name: member.name, role: member.role })),
-            }),
-          }],
-          ...(agentOptions === undefined ? {} : { agentOptions }),
-          ...(runtime.config.agentPreset === undefined ? {} : { agentPreset: runtime.config.agentPreset }),
-        })
-
-        const member = {
+        const member = await startMember(runtime, {
+          swarm,
+          coordinator: agent,
           name,
           role,
-          sessionId: activation.childId,
           brief,
-          createdAt: runtime.store.now(),
-          state: 'running' as const,
-          run: activation,
-        }
-        runtime.store.addMember(swarm, member)
-        // The member is in the swarm now, so its reservation has done its job:
-        // holding it through the save below would count this join twice in the
-        // `live + pending` limit while the file is being written.
-        pending.delete(name)
-        runtime.store.append(swarm, {
-          from: 'swarm',
-          to: [],
-          text: `@${name} joined as ${role}`,
-          time: runtime.store.now(),
-          notice: true,
+          signal: exec.signal,
+          ...(model === undefined ? {} : { model }),
         })
-        await persistSwarm(runtime, swarm)
-
-        const settle = (stopReason: string): void => {
-          const current = swarm.members.get(name)
-          if (current === undefined || current.state === 'killed') return
-          current.state = 'waiting'
-          runtime.store.append(swarm, {
-            from: 'swarm',
-            to: [],
-            text: `@${name} settled (${stopReason})`,
-            time: runtime.store.now(),
-            notice: true,
-          })
-          // This runs after the tool returned, so the save cannot be awaited here.
-          void persistSwarm(runtime, swarm)
-        }
-        void activation.result.then(
-          result => settle(result.stopReason),
-          (error: unknown) => settle(`error: ${errorText(error)}`),
-        )
-
+        // The member is in the swarm now, and the limit above no longer counts
+        // this name as a reservation; the delete only keeps the set tidy.
+        pending.delete(name)
+        // The auditor judges each assignment as it is announced, and this post
+        // is the only path that reaches it without the coordinator asking.
+        await wakeAuditor(runtime, swarm, member, agent, exec.signal)
         return `Started @${name} as ${role}. Its first turn is running; you get its completion notice when it settles.`
       } finally {
         pending.delete(name)
@@ -270,7 +230,7 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
         to: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Recipients in addition to the mentions in `text`: member names, `lead`, or a group (`all`, `workers`, `verifiers`, `monitors`).',
+          description: 'Recipients in addition to the mentions in `text`: member names, `lead`, or a group (`all`, `workers`, `verifiers`, `monitors`, `auditors`).',
         },
       },
     },
@@ -293,7 +253,7 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
         text,
         time: runtime.store.now(),
       })
-      const delivery = await deliver(runtime, swarm, post, agent, exec.signal)
+      const delivery = await deliverPost(runtime, swarm, post, agent, exec.signal)
       const stored = runtime.store.setDelivery(swarm, post, delivery)
       await persistSwarm(runtime, swarm)
       return describeDelivery(stored, resolution)
@@ -467,54 +427,6 @@ function describeRemoval(outcome: StopOutcome): string {
 }
 
 /**
- * Deliver one post to the members it addresses.
- * @param runtime - services, store, and configuration.
- * @param swarm - the swarm the post belongs to.
- * @param post - the stored post.
- * @param sender - the agent that wrote it.
- * @param signal - caller cancellation, forwarded to each send.
- * @returns one outcome per recipient, in resolution order.
- */
-async function deliver(
-  runtime: SwarmRuntime,
-  swarm: Swarm,
-  post: BoardPost,
-  sender: Parameters<SwarmRuntime['ctx']['subagents']['sendMessage']>[0],
-  signal: AbortSignal,
-): Promise<DeliveryOutcome[]> {
-  const outcomes: DeliveryOutcome[] = []
-  for (const name of post.to) {
-    if (name === post.from) continue
-    const targetId = name === COORDINATOR_NAME
-      ? swarm.coordinatorId
-      : swarm.members.get(name)?.sessionId
-    if (targetId === undefined) {
-      outcomes.push({ name, outcome: 'failed', reason: 'no session for that name' })
-      continue
-    }
-    try {
-      await runtime.ctx.subagents.sendMessage(
-        sender,
-        asSessionId(targetId),
-        [{ type: 'text', text: formatPost(post, runtime.config.maxPostChars) }],
-        { signal },
-      )
-      outcomes.push({ name, sessionId: targetId, outcome: 'delivered' })
-    } catch (error) {
-      const code = errorCode(error)
-      outcomes.push({
-        name,
-        sessionId: targetId,
-        outcome: 'failed',
-        ...(code === undefined ? {} : { code }),
-        reason: boundReason(errorText(error)),
-      })
-    }
-  }
-  return outcomes
-}
-
-/**
  * Describe one stored post for its author, including what delivery reached.
  * @param post - the stored post.
  * @param resolution - the recipient resolution that produced the addresses.
@@ -597,51 +509,6 @@ function capacityOf(
     logWarn(runtime, 'could not read subagent capacity', error)
     return undefined
   }
-}
-
-/**
- * Names already carried by the coordinator's direct children.
- *
- * A child outlives this plugin's membership index, so a name an earlier swarm
- * of the same conversation used stays reserved in the subagent catalog even
- * after the swarm closed. The catalog is append-only, so a removed name is
- * never freed. Only direct children count: the runtime scopes name uniqueness
- * per creator, so a grandchild's name does not collide with a member's.
- * @param runtime - services, store, and configuration.
- * @param swarm - the swarm the new member joins.
- * @returns the names held by the coordinator's direct children.
- */
-async function takenNames(runtime: SwarmRuntime, swarm: Swarm): Promise<ReadonlySet<string>> {
-  const names = new Set<string>()
-  try {
-    const rows = await runtime.ctx.subagents.listDescendants(asSessionId(swarm.coordinatorId))
-    for (const row of rows) {
-      if (row.kind !== 'child' || row.depth !== 1) continue
-      const name = rowName(row)
-      if (name !== undefined) names.add(name)
-    }
-  } catch (error) {
-    logWarn(runtime, 'could not read subagent names', error)
-  }
-  return names
-}
-
-/**
- * Build the member route overrides, when the deployment configured any.
- * @param config - resolved configuration.
- * @param model - a per-call model id, when the coordinator chose one.
- * @returns the agent options, or undefined when nothing overrides the inherited route.
- */
-function childAgentOptions(config: ResolvedConfig, model?: string): AgentOptions | undefined {
-  const selected = model ?? config.childModel
-  const options: AgentOptions = {
-    ...(selected === undefined ? {} : { model: selected }),
-    ...(config.childReasoningEffort === undefined
-      ? {}
-      : { reasoningEffort: config.childReasoningEffort as ReasoningEffortId }),
-    ...(config.childMaxTokens === undefined ? {} : { maxTokens: config.childMaxTokens }),
-  }
-  return Object.keys(options).length === 0 ? undefined : options
 }
 
 /**
@@ -750,6 +617,6 @@ function requiredName(value: unknown): string {
  */
 function roleOf(value: unknown): MemberRole {
   if (value === undefined || value === null) return 'worker'
-  if (value === 'worker' || value === 'verifier' || value === 'monitor') return value
-  throw new Error('role must be worker, verifier, or monitor')
+  if (value === 'worker' || value === 'verifier' || value === 'monitor' || value === 'auditor') return value
+  throw new Error('role must be worker, verifier, monitor, or auditor')
 }

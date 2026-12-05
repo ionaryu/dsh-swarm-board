@@ -252,6 +252,19 @@ function harness(options: FakeOptions = {}) {
   return { ...built, services, reload: () => build(services, options) }
 }
 
+/**
+ * A host whose swarms start without the auditor.
+ *
+ * Tests that count activations, board sequences, or free member slots are about
+ * the mechanism underneath, so they run with the auditor off. The auditor's own
+ * tests use {@link harness}, which is the shipping default.
+ * @param options - failure switches and registered providers.
+ * @returns the host.
+ */
+function plainHarness(options: FakeOptions = {}) {
+  return harness({ ...options, config: { auditor: false, ...(options.config ?? {}) } })
+}
+
 describe('/swarm command', () => {
   it('starts a swarm and submits the coordinator instructions', async () => {
     const h = harness()
@@ -288,9 +301,10 @@ describe('/swarm command', () => {
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser' })
     const stopped = await h.run('stop')
-    expect(stopped.text).toContain('1 member removed')
-    expect(h.record.interrupts).toHaveLength(1)
-    expect(h.record.disposed).toEqual(['parser'])
+    // The auditor is a member like any other, so stopping the swarm stops it too.
+    expect(stopped.text).toContain('2 members removed')
+    expect(h.record.interrupts).toHaveLength(2)
+    expect(h.record.disposed).toEqual(['auditor', 'parser'])
     expect(h.runtime.store.forCoordinator(h.lead.id)?.closed).toBe(true)
   })
 
@@ -313,13 +327,124 @@ describe('/swarm command', () => {
   })
 })
 
+describe('the auditor', () => {
+  it('starts before the coordinator is instructed, and is named to it', async () => {
+    const h = harness()
+    const result = await h.run('Add tests for the parser')
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('@auditor audits the split against the user\'s request')
+    // The auditor is the swarm's first child, so it exists before any assignment.
+    expect(h.record.activations[0]?.name).toBe('auditor')
+    expect(h.record.activations[0]?.label).toBe('auditor')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.members.get('auditor')?.role).toBe('auditor')
+    const prompt = (h.record.activations[0]?.prompt as Array<{ text: string }>)[0]?.text ?? ''
+    expect(prompt).toContain('Add tests for the parser')
+    expect(prompt).toContain('your subject is the coordinator')
+    const brief = (h.steered[0] as { content: Array<{ text: string }> }).content[0]?.text ?? ''
+    expect(brief).toContain('@auditor is the auditor')
+    expect(brief).toContain('One auditor per swarm')
+  })
+
+  it('starts none when the deployment turns it off', async () => {
+    const h = harness({ config: { auditor: false } })
+    const result = await h.run('do work')
+    expect(result.text).not.toContain('audits the split')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.members.size).toBe(0)
+    expect(h.record.activations).toEqual([])
+    const brief = (h.steered[0] as { content: Array<{ text: string }> }).content[0]?.text ?? ''
+    expect(brief).not.toContain('is the auditor')
+  })
+
+  it('reports why it did not start instead of failing the swarm', async () => {
+    const h = harness({ config: { maxMembers: 1 } })
+    const result = await h.run('do work')
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('No auditor started')
+    expect(result.text).toContain('maxMembers is 1')
+  })
+
+  it('wakes with each assignment the coordinator announces', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser, and also rewrite the docs' })
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    const auditorId = swarm?.members.get('auditor')?.sessionId
+    const wake = h.record.sends.find(send => send.target === auditorId)
+    expect(wake?.text).toContain('Assignment announced: @parser (worker)')
+    expect(wake?.text).toContain('rewrite the docs')
+    expect(wake?.text).toContain('`AUDIT: pass @<who>`')
+    // The wake names the subject, so the verdict can name it back.
+    expect(wake?.text).toContain('<who> is @parser when you judge this assignment')
+    // The wake is a board post, so a reader sees what the auditor was asked to judge.
+    const post = swarm?.posts.find(entry => entry.text.startsWith('Assignment announced:'))
+    expect(post?.from).toBe('swarm')
+    expect(post?.to).toEqual(['auditor'])
+  })
+
+  it('is not woken by its own arrival, because there is no split to judge yet', async () => {
+    const h = harness()
+    await h.run('do work')
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    expect(swarm?.posts.some(post => post.text.startsWith('Assignment announced:'))).toBe(false)
+    expect(h.record.sends).toEqual([])
+  })
+
+  it('keeps the wake inside one post, however long the assignment is', async () => {
+    const h = harness({ config: { maxPostChars: 400 } })
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'x'.repeat(7000) })
+    const post = h.runtime.store.forCoordinator(h.lead.id)?.posts
+      .find(entry => entry.text.startsWith('Assignment announced:'))
+    expect(post?.text).toContain('Assignment announced: @parser')
+    expect(post?.text.length).toBeLessThanOrEqual(400)
+  })
+
+  it('still adds the member when the auditor cannot be reached', async () => {
+    const h = harness({ failSends: true })
+    await h.run('do work')
+    await expect(h.addMember(h.lead, { name: 'parser', brief: 'x' }))
+      .resolves.toContain('Started @parser')
+    const post = h.runtime.store.forCoordinator(h.lead.id)?.posts
+      .find(entry => entry.text.startsWith('Assignment announced:'))
+    expect(post?.delivery[0]).toMatchObject({ name: 'auditor', outcome: 'failed', reason: 'delivery refused' })
+  })
+
+  it('refuses a second auditor, and takes a replacement once the first is removed', async () => {
+    const h = harness()
+    await h.run('do work')
+    await expect(h.addMember(h.lead, { name: 'audit-two', role: 'auditor', brief: 'x' }))
+      .rejects.toThrow(/already has an auditor/)
+    await h.kill({ name: 'auditor' })
+    // Removing frees the role, never the catalog name.
+    await expect(h.addMember(h.lead, { name: 'auditor-2', role: 'auditor', brief: 'y' }))
+      .resolves.toContain('Started @auditor-2 as auditor')
+  })
+
+  it('takes a free name when this conversation already used one', async () => {
+    const h = harness()
+    await h.run('first')
+    await h.run('stop')
+    const second = await h.run('second')
+    expect(second.text).toContain('@auditor-2 audits the split')
+  })
+
+  it('keeps its role through catalog recovery', async () => {
+    const first = harness()
+    await first.run('do work')
+    await first.addMember(first.lead, { name: 'parser', brief: 'x' })
+    const second = first.reload()
+    const status = await second.run('status')
+    expect(status.text).toContain('@auditor (auditor)')
+  })
+})
+
 describe('swarm_add_member', () => {
   it('starts one named member with its brief and records it', async () => {
     const h = harness()
     await h.run('do work')
     const text = await h.addMember(h.lead, { name: '@Parser', role: 'verifier', brief: 'Check the diff' })
     expect(text).toContain('Started @parser as verifier')
-    const spec = h.record.activations[0]
+    const spec = h.record.activations.find(entry => entry.name === 'parser')
     expect(spec?.name).toBe('parser')
     expect(spec?.label).toBe('verifier')
     expect(spec?.delivery).toBe('parent')
@@ -385,7 +510,7 @@ describe('swarm_add_member', () => {
   })
 
   it('refuses two concurrent adds of one name, and one past maxMembers', async () => {
-    const h = harness({ config: { maxMembers: 2 } })
+    const h = plainHarness({ config: { maxMembers: 2 } })
     await h.run('do work')
     // Both calls pass the membership check before either activation resolves;
     // the name reservation is what keeps them from both starting.
@@ -411,7 +536,7 @@ describe('swarm_add_member', () => {
   })
 
   it('gives the new member the live roster and says only the coordinator changes it', async () => {
-    const h = harness()
+    const h = plainHarness()
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser' })
     await h.addMember(h.lead, { name: 'checker', role: 'verifier', brief: 'Check it' })
@@ -434,7 +559,7 @@ describe('swarm_add_member', () => {
   })
 
   it('re-checks continuability when a member is added', async () => {
-    const h = harness()
+    const h = plainHarness()
     await h.run('do work')
     h.services.dropContinuation('spawn')
     await expect(h.addMember(h.lead, { name: 'parser', brief: 'x' }))
@@ -458,7 +583,7 @@ describe('swarm_add_member', () => {
 
 describe('swarm_post', () => {
   it('delivers a member post to the coordinator it mentions', async () => {
-    const h = harness()
+    const h = plainHarness()
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     const text = String(await h.post(h.childFor('parser'), { text: '@lead the parser is done' }))
@@ -478,7 +603,7 @@ describe('swarm_post', () => {
   })
 
   it('says when a post addressed only its sender', async () => {
-    const h = harness()
+    const h = plainHarness()
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     const text = String(await h.post(h.lead, { text: '@lead a note to myself' }))
@@ -521,7 +646,7 @@ describe('swarm_post', () => {
   })
 
   it('accepts and delivers an 8000-character post under one bound', async () => {
-    const h = harness({ config: { maxPostChars: 8000 } })
+    const h = plainHarness({ config: { maxPostChars: 8000 } })
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     const text = `${'a'.repeat(4000)}${'b'.repeat(4000)}`
@@ -535,7 +660,7 @@ describe('swarm_post', () => {
 
 describe('swarm_read and swarm_status', () => {
   it('reads the board with a sequence floor and a member filter', async () => {
-    const h = harness()
+    const h = plainHarness()
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
     await h.post(h.lead, { text: '@parser one', to: ['parser'] })
@@ -588,14 +713,14 @@ describe('swarm_read and swarm_status', () => {
   })
 
   it('says a swarm has no members instead of showing an empty list', async () => {
-    const h = harness()
+    const h = plainHarness()
     await h.run('do work')
     const status = String(await h.status(h.lead))
     expect(status).toContain('Members: none.')
   })
 
   it('reports the retained window and the posts the board limit dropped', async () => {
-    const h = harness({ boardLimit: 20 })
+    const h = plainHarness({ boardLimit: 20 })
     await h.run('do work')
     for (let index = 0; index < 22; index += 1) await h.post(h.lead, { text: `note ${index}` })
     const page = String(await h.read(h.lead, {}))
@@ -782,7 +907,7 @@ describe('recovery after a plugin reload', () => {
   })
 
   it('stops a recovered swarm and says what that could not do', async () => {
-    const first = harness()
+    const first = plainHarness()
     await first.run('do work')
     await first.addMember(first.lead, { name: 'parser', brief: 'x' })
     const second = first.reload()
@@ -1018,7 +1143,7 @@ describe('board persistence', () => {
 
   it('does not count a starting member twice while its join is being saved', async () => {
     const stateDir = await tempDir()
-    const h = harness({ stateDir, config: { maxMembers: 2 } })
+    const h = plainHarness({ stateDir, config: { maxMembers: 2 } })
     await h.run('do work')
     const files = h.runtime.files
     if (files === undefined) throw new Error('persistence expected')

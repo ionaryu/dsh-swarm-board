@@ -228,6 +228,31 @@ describe('SwarmFiles', () => {
     expect((await readdir(dir)).filter(name => name.endsWith('.corrupt'))).toHaveLength(2)
   })
 
+  it('restores an auditor member and refuses a role it never writes', async () => {
+    const dir = await tempDir()
+    const files = filesIn(dir)
+    const record = recordOf(sampleSwarm(newStore()), 1)
+    const audited = {
+      ...record,
+      swarm: {
+        ...record.swarm,
+        members: record.swarm.members.map(member => ({ ...member, role: 'auditor' })),
+      },
+    }
+    await writeFile(join(dir, 'audited.json'), JSON.stringify(audited), 'utf8')
+    const restored = await files.load('audited')
+    expect(restored?.swarm.members[0]?.role).toBe('auditor')
+    const unknownRole = {
+      ...record,
+      swarm: {
+        ...record.swarm,
+        members: record.swarm.members.map(member => ({ ...member, role: 'supervisor' })),
+      },
+    }
+    await writeFile(join(dir, 'unknown-role.json'), JSON.stringify(unknownRole), 'utf8')
+    expect(await files.load('unknown-role')).toBeUndefined()
+  })
+
   it('prunes old files and keeps recent ones', async () => {
     const dir = await tempDir()
     const files = filesIn(dir, 30)

@@ -7,6 +7,7 @@ describe('resolveConfig', () => {
     expect(resolveConfig(undefined)).toEqual({
       provider: 'spawn',
       maxMembers: 8,
+      auditor: true,
       boardLimit: 200,
       maxBriefChars: 8000,
       maxTaskChars: 8000,
@@ -46,6 +47,12 @@ describe('resolveConfig', () => {
     expect(config.maxMembers).toBe(3)
     expect(config.childModel).toBe('fast')
     expect(config.childMaxTokens).toBe(4096)
+  })
+
+  it('starts an auditor unless the deployment turns it off', () => {
+    expect(resolveConfig(undefined).auditor).toBe(true)
+    expect(resolveConfig({ auditor: false }).auditor).toBe(false)
+    expect(() => resolveConfig({ auditor: 'yes' })).toThrow(/auditor/)
   })
 
   it('rejects unknown keys, out-of-range numbers, and empty strings', () => {

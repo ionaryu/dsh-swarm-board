@@ -11,6 +11,7 @@
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
+import { startSwarmAuditor, type AuditorStart } from './audit.ts'
 import { swarmMessage } from './message.ts'
 import { coordinatorBrief, formatStatus, titleFromTask } from './prompt.ts'
 import {
@@ -21,6 +22,7 @@ import {
   persistSwarm,
   providerProblem,
   resolveSwarm,
+  stopMember,
   type SwarmRuntime,
 } from './runtime.ts'
 import { stopSwarm } from './stop.ts'
@@ -37,7 +39,7 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
     name: 'swarm',
     description: 'Start a swarm: a coordinator splits the task across named members that coordinate on a shared board',
     input: { hint: '<task> | status | stop' },
-    async handler({ agent, rawInput }) {
+    async handler({ agent, rawInput, signal }) {
       const request = rawInput.trim()
 
       if (request === '' || request === 'help') {
@@ -85,6 +87,12 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       // A started swarm is durable before its coordinator is instructed: a
       // restart then finds the swarm the conversation was told about.
       await persistSwarm(runtime, swarm)
+      // The auditor starts before the coordinator is told anything, so it is a
+      // member of the swarm by the time the first assignment is announced, and
+      // its name is on the board when the coordinator reads its instructions.
+      const auditor: AuditorStart = runtime.config.auditor
+        ? await startSwarmAuditor(runtime, swarm, agent, signal)
+        : {}
       try {
         agent.steer(swarmMessage(
           coordinatorBrief({
@@ -92,10 +100,16 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
             task: request,
             maxMembers: runtime.config.maxMembers,
             provider: runtime.config.provider,
+            ...(auditor.member === undefined ? {} : { auditor: auditor.member.name }),
           }),
           { form: 'instructions' },
         ))
       } catch (error) {
+        // The coordinator never received its instructions, so the auditor the
+        // start already running has no swarm to audit.
+        if (auditor.member !== undefined) {
+          await stopMember(runtime, swarm, auditor.member, { kind: 'ancestor', agent })
+        }
         runtime.store.close(swarm)
         await persistSwarm(runtime, swarm)
         logWarn(runtime, 'could not submit the coordinator instructions', error)
@@ -105,12 +119,28 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       // must not keep blocking recovery for the same root. A failed start
       // leaves the marker in place, because nothing was revived.
       clearStoppedRoot(agent.id)
+      const audit = describeAuditor(runtime, auditor)
       return {
         kind: 'success',
-        text: `Swarm "${title}" started. The coordinator now splits the task into named members on a shared board; use /swarm status to watch it and /swarm stop to end it.`,
+        text: `Swarm "${title}" started.${audit === '' ? '' : ` ${audit}`}`
+          + ' The coordinator now splits the task into named members on a shared board; use /swarm status to watch it and /swarm stop to end it.',
       }
     },
   }
+}
+
+/**
+ * What the command says about the auditor it started, or did not.
+ * @param runtime - services, store, and configuration.
+ * @param auditor - the start result.
+ * @returns one sentence, empty when the deployment turned auditors off.
+ */
+function describeAuditor(runtime: SwarmRuntime, auditor: AuditorStart): string {
+  if (auditor.member !== undefined) {
+    return `@${auditor.member.name} audits the split against the user's request.`
+  }
+  if (!runtime.config.auditor) return ''
+  return `No auditor started (${auditor.problem ?? 'unknown reason'}), so the split is unaudited.`
 }
 
 /**

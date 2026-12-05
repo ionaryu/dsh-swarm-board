@@ -6,8 +6,14 @@
 
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 
-/** What a member is expected to do; the brief carries the actual work. */
-export type MemberRole = 'worker' | 'verifier' | 'monitor'
+/**
+ * What a member is expected to do; the brief carries the actual work.
+ *
+ * `auditor` is the only role whose subject is the coordinator rather than the
+ * work: it restates the user's request and reports where the split drifts from
+ * it. The runtime starts one with every swarm and wakes it when a member joins.
+ */
+export type MemberRole = 'worker' | 'verifier' | 'monitor' | 'auditor'
 
 /** Running a turn, waiting for a mention, or removed from the swarm. */
 export type MemberState = 'running' | 'waiting' | 'killed'

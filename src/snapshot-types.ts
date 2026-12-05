@@ -16,7 +16,7 @@ export type SnapshotMemberState = 'running' | 'waiting' | 'killed'
 export type SnapshotActivity = 'running' | 'inactive' | 'unknown'
 
 /** What a member is expected to do. */
-export type SnapshotRole = 'worker' | 'verifier' | 'monitor'
+export type SnapshotRole = 'worker' | 'verifier' | 'monitor' | 'auditor'
 
 /** Why a catalog branch could not be described. */
 export type SnapshotUnreadableReason = 'corrupt' | 'unsupported' | 'unavailable'

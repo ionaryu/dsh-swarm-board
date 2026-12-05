@@ -159,6 +159,7 @@ export function memberRoleKey(role: SnapshotSwarm['members'][number]['role']): S
     case 'worker': return 'roleWorker'
     case 'verifier': return 'roleVerifier'
     case 'monitor': return 'roleMonitor'
+    case 'auditor': return 'roleAuditor'
   }
 }
 

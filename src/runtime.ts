@@ -415,6 +415,21 @@ export function liveMembers(swarm: Swarm): SwarmMember[] {
 }
 
 /**
+ * The live auditor of one swarm: the member that reports on the coordinator.
+ *
+ * One swarm keeps at most one, and a removed auditor stops answering for the
+ * role, so replacement work starts a member under a new name.
+ * @param swarm - the swarm to inspect.
+ * @returns the auditor, or undefined when the swarm runs without one.
+ */
+export function auditorOf(swarm: Swarm): SwarmMember | undefined {
+  for (const member of swarm.members.values()) {
+    if (member.role === 'auditor' && member.state !== 'killed') return member
+  }
+  return undefined
+}
+
+/**
  * Read current member activity and catalog diagnostics from the subagent runtime.
  * @param runtime - services, store, and configuration.
  * @param swarm - the swarm to inspect.
@@ -692,7 +707,9 @@ export function rowName(row: SubagentDescendantListEntry): string | undefined {
  * @returns the role, or undefined when the label is not one of them.
  */
 function swarmRole(label: string | undefined): MemberRole | undefined {
-  return label === 'worker' || label === 'verifier' || label === 'monitor' ? label : undefined
+  return label === 'worker' || label === 'verifier' || label === 'monitor' || label === 'auditor'
+    ? label
+    : undefined
 }
 
 /**

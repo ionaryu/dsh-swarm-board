@@ -52,6 +52,7 @@ describe('resolveRecipients', () => {
     member('parser', 'worker'),
     member('api-tests', 'verifier'),
     member('monitor', 'monitor'),
+    member('auditor', 'auditor'),
     member('gone', 'worker', 'killed'),
   ]
 
@@ -63,8 +64,9 @@ describe('resolveRecipients', () => {
 
   it('expands groups and the coordinator alias', () => {
     expect(resolveRecipients({ members, text: '@verifiers and @lead' }).to).toEqual(['api-tests', 'lead'])
-    expect(resolveRecipients({ members, text: '@all' }).to).toEqual(['lead', 'parser', 'api-tests', 'monitor'])
+    expect(resolveRecipients({ members, text: '@all' }).to).toEqual(['lead', 'parser', 'api-tests', 'monitor', 'auditor'])
     expect(resolveRecipients({ members, text: '@workers' }).to).toEqual(['parser'])
+    expect(resolveRecipients({ members, text: '@auditors' }).to).toEqual(['auditor'])
   })
 
   it('reports unknown mentions and removed members instead of delivering them', () => {

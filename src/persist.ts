@@ -12,7 +12,7 @@
 
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { BoardPost, Swarm, SwarmMember } from './types.ts'
+import type { BoardPost, MemberRole, Swarm, SwarmMember } from './types.ts'
 
 /** Format version this build writes and reads; any other is ignored. */
 export const PERSIST_VERSION = 1
@@ -394,7 +394,7 @@ function isRecord(record: StoredRecord): boolean {
   if (!Array.isArray(swarm.members) || !Array.isArray(swarm.posts)) return false
   for (const member of swarm.members) {
     if (typeof member?.name !== 'string' || typeof member.sessionId !== 'string') return false
-    if (member.role !== 'worker' && member.role !== 'verifier' && member.role !== 'monitor') return false
+    if (!isMemberRole(member.role)) return false
     if (member.state !== 'running' && member.state !== 'waiting' && member.state !== 'killed') return false
     if (typeof member.brief !== 'string' || typeof member.createdAt !== 'number') return false
   }
@@ -415,6 +415,15 @@ function isRecord(record: StoredRecord): boolean {
     }
   }
   return true
+}
+
+/**
+ * Whether a parsed role field is one this plugin writes.
+ * @param value - the parsed value.
+ * @returns whether it is a member role.
+ */
+function isMemberRole(value: unknown): value is MemberRole {
+  return value === 'worker' || value === 'verifier' || value === 'monitor' || value === 'auditor'
 }
 
 /**

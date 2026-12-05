@@ -190,4 +190,50 @@ describe('briefs', () => {
     expect(text).toContain('As the verifier')
     expect(text).toContain('exact command you ran and its exit status')
   })
+
+  it('binds the auditor to the user\'s words, not to the work', () => {
+    const text = memberBrief({
+      name: 'auditor',
+      role: 'auditor',
+      title: 'tests',
+      task: 'Add tests for the parser only',
+      brief: 'audit',
+      roster: [],
+    })
+    expect(text).toContain('your subject is the coordinator, not the work')
+    expect(text).toContain('Add tests for the parser only')
+    expect(text).toContain('`REQUEST:`')
+    expect(text).toContain('`NOT REQUESTED:`')
+    expect(text).toContain('`AUDIT: pass @<who>`')
+    expect(text).toContain('`AUDIT: object @<who>')
+    // The verdict names what it judged: the auditor's turns can arrive in a
+    // different order than the assignments did.
+    expect(text).toContain('name exactly one')
+    expect(text).toContain('@lead` for the coordinator\'s own statement')
+    // It cannot block, so the brief must not promise a veto.
+    expect(text).toContain('You cannot block anything')
+    // The generic completion report is replaced, not doubled.
+    expect(text).toContain('do not also write the completion report')
+    expect(text).not.toContain('As the verifier')
+  })
+
+  it('names the auditor to the coordinator only when one runs', () => {
+    const withAuditor = coordinatorBrief({
+      title: 'tests',
+      task: 'Add tests',
+      maxMembers: 4,
+      provider: 'spawn',
+      auditor: 'auditor',
+    })
+    expect(withAuditor).toContain('@auditor is the auditor, and it is already running')
+    expect(withAuditor).toContain('`AUDIT:`')
+    expect(withAuditor).toContain('naming the member it judged')
+    // The runtime already wakes the auditor per assignment, so a second
+    // announcement of the same assignment would cost a duplicate verdict.
+    expect(withAuditor).toContain('do not announce the same assignment on the board')
+    expect(withAuditor).toContain('Mention it only to correct an assignment or to answer an objection')
+    expect(withAuditor).toContain('One auditor per swarm')
+    const without = coordinatorBrief({ title: 'tests', task: 'Add tests', maxMembers: 4, provider: 'spawn' })
+    expect(without).not.toContain('is the auditor')
+  })
 })

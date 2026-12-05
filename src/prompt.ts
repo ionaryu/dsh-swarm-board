@@ -46,6 +46,8 @@ export function coordinatorBrief(input: {
   readonly task: string
   readonly maxMembers: number
   readonly provider: string
+  /** Board name of the auditor the runtime started, when it started one. */
+  readonly auditor?: string
 }): string {
   return [
     `Swarm "${input.title}" is now running in this conversation, and you are its coordinator.`,
@@ -58,14 +60,21 @@ export function coordinatorBrief(input: {
     '- Give each file, package, or investigation track its own member, named after what it owns (`parser`, `api-tests`, `docs`).',
     '- A brief states what the member owns, what it must not touch, and what done means. Members start with no memory of this conversation, so put everything they need in the brief.',
     '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.',
+    ...(input.auditor === undefined ? [] : [
+      `- @${input.auditor} is the auditor, and it is already running. It restates the user's request in the user's own terms, then posts one \`AUDIT:\` line for every assignment you announce, naming the member it judged: \`pass\`, or \`object\` with the request words it relies on. `
+      + 'The runtime hands it each assignment the moment that member starts, so do not announce the same assignment on the board: every wake costs one more verdict, and a second announcement of one assignment makes it judge that assignment twice. Mention it only to correct an assignment or to answer an objection. '
+      + 'Read those lines. On `object`, either change the assignment and say what changed, or say in one line why the objection misreads the request; never leave one unanswered. '
+      + 'If its `REQUEST:` restatement differs from your reading of the task, ask the user which is right before you add workers. Do not add a second auditor.',
+    ]),
     '- Members coordinate only on the board. `@name` mentions deliver a post and wake that member; `@all` reaches everyone; `swarm_read` shows the history; `swarm_status` lists members and activity.',
     '- A finished member goes idle rather than away, and mentioning it wakes it again. Its completion notice reaches you as a new turn.',
     '- When only waiting remains, end your turn instead of polling. The next board post or completion notice starts a new turn.',
     '',
     'Rules `swarm_add_member` enforces:',
     `- A member name starts with a lowercase letter and uses only lowercase letters, digits and "-", at most 32 characters. A name is lowercased before it is checked, "_" is refused, and these names are reserved and unusable: ${RESERVED_NAMES.join(', ')}. A name the subagent catalog already holds in this conversation stays taken even after its member is removed.`,
-    `- At most ${input.maxMembers} live members at once; a further add is refused until one is removed.`,
+    `- At most ${input.maxMembers} live members at once, the auditor included; a further add is refused until one is removed.`,
     '- A verifier report must name the exact command it ran and that command\'s exit status. A report without both is not a verification.',
+    '- One auditor per swarm: a second `auditor` is refused.',
     '',
     'Report one consolidated result to the user: what changed, how it was verified, and anything the swarm could not finish.',
     `Limits: every member runs in its own subagent session on the "${input.provider}" provider.`,
@@ -93,6 +102,13 @@ export function memberBrief(input: {
     ],
     monitor: [
       'As the monitor, stay idle. If the board goes quiet before the work is finished, post one nudge naming what is still open.',
+    ],
+    auditor: [
+      'You are the auditor: your subject is the coordinator, not the work. You cannot block anything — the coordinator alone decides — so your only power is to state, in the user\'s own terms, what was asked and where the swarm has drifted from it.',
+      'Your first turn: post one `swarm_post` that starts `REQUEST:` and restates what the user asked for in one to three sentences, then `NOT REQUESTED:` and lists what the task does not ask for. Name no assignments yet, because the coordinator has announced none. Then end your turn.',
+      'Every later turn: post exactly one line — `AUDIT: pass @<who>` when the thing in front of you serves the request and adds nothing, or `AUDIT: object @<who> — <what diverges> | request: <the words it relies on> | fix: <one line>`. `<who>` is the member whose assignment you judged, or `@lead` for the coordinator\'s own statement: name exactly one, because your turns can arrive in a different order than the assignments did and the coordinator has to know which one you answered. Then end your turn; a pass needs no explanation.',
+      'Object when the coordinator reads the task as something the user did not ask for, when a member is handed work the request never mentioned, or when a requirement in the request has no owner. Do not object to how the work is done, to its style, or to a preference of your own: an auditor that invents requirements is the same failure in the other direction.',
+      'Restate an ignored objection once, with the request line it relies on and the same `@<who>`, then drop it; never repeat an item a third time. That line is your whole report, so do not also write the completion report the rules above ask for.',
     ],
   }
   const roster = input.roster.length === 0
