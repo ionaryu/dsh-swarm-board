@@ -1,5 +1,5 @@
 /**
- * Wiring test: `apply` registers the five tools, the `/swarm` command, and the
+ * Wiring test: `apply` registers the swarm tools, the `/swarm` command, and the
  * panel's read route on the services the host provides, and keeps each optional
  * surface optional for compositions that lack it.
  */
@@ -141,6 +141,9 @@ describe('apply', () => {
       'swarm_post',
       'swarm_read',
       'swarm_status',
+      'swarm_vote',
+      'swarm_tally',
+      'swarm_concept',
       'swarm_kill_member',
     ])
     expect(wiring.injected).toEqual([['commands'], ['webServer']])
@@ -187,7 +190,7 @@ describe('apply', () => {
   it('keeps the tools when no command surface is composed', () => {
     const { ctx, wiring } = host({ withCommands: false })
     apply(ctx)
-    expect(wiring.tools).toHaveLength(7)
+    expect(wiring.tools).toHaveLength(10)
     expect(wiring.commands).toHaveLength(0)
     expect(wiring.routes).toHaveLength(2)
   })
@@ -195,7 +198,7 @@ describe('apply', () => {
   it('keeps the tools and the command when no web server is composed', () => {
     const { ctx, wiring } = host({ withWebServer: false })
     apply(ctx)
-    expect(wiring.tools).toHaveLength(7)
+    expect(wiring.tools).toHaveLength(10)
     expect(wiring.commands.map(command => command.name)).toEqual(['swarm'])
     expect(wiring.routes).toHaveLength(0)
   })

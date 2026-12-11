@@ -249,6 +249,34 @@ describe('countsLine', () => {
     expect(countsLine(view, EN)).toBe('1 member · 2 posts · 4 dropped · 1 not delivered')
   })
 
+  it('names the mode and the ballot progress of a survey swarm', () => {
+    const view = swarmView({
+      mode: 'survey',
+      ballots: { voted: 2, live: 4, missing: ['a', 'b'] },
+      counts: {
+        members: { total: 4, running: 2, waiting: 2, killed: 0, unknown: 0 },
+        posts: 7,
+        dropped: 0,
+        failedDeliveries: 0,
+      },
+    })
+    expect(countsLine(view, EN)).toBe('Survey · 4 members · 7 posts · 2 of 4 ballots')
+    expect(countsLine(view, KO)).toBe('조사 · 멤버 4명 · 게시물 7개 · 투표 2/4')
+  })
+
+  it('says nothing about ballots for a work swarm', () => {
+    const view = swarmView({
+      counts: {
+        members: { total: 1, running: 0, waiting: 1, killed: 0, unknown: 0 },
+        posts: 2,
+        dropped: 0,
+        failedDeliveries: 0,
+      },
+    })
+    expect(countsLine(view, EN)).not.toContain('ballot')
+    expect(countsLine(view, EN)).not.toContain('Survey')
+  })
+
   it('singularizes one post', () => {
     const view = swarmView({
       counts: {

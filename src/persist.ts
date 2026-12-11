@@ -12,7 +12,7 @@
 
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { BoardPost, MemberRole, Swarm, SwarmMember } from './types.ts'
+import type { Ballot, BoardPost, MemberRole, Swarm, SwarmMember, SwarmMode } from './types.ts'
 
 /** Format version this build writes and reads; any other is ignored. */
 export const PERSIST_VERSION = 1
@@ -29,8 +29,18 @@ export interface PersistedMember {
   readonly role: SwarmMember['role']
   readonly sessionId: string
   readonly brief: string
+  /** The concept card the member owns; a work swarm writes none. */
+  readonly concept?: string
   readonly createdAt: number
   readonly state: SwarmMember['state']
+}
+
+/** One ballot as the file records it. */
+export interface PersistedBallot {
+  readonly from: string
+  readonly ranking: readonly string[]
+  readonly reasons: Readonly<Record<string, string>>
+  readonly at: number
 }
 
 /** One post as the file records it. */
@@ -74,6 +84,10 @@ export interface PersistedSwarm {
     readonly dropped: number
     readonly members: readonly PersistedMember[]
     readonly posts: readonly PersistedPost[]
+    /** Which mode the swarm ran; a file from before survey omits it and means `work`. */
+    readonly mode?: SwarmMode
+    /** Ballots cast; a file from before survey omits them and means none. */
+    readonly ballots?: readonly PersistedBallot[]
   }
 }
 
@@ -274,6 +288,9 @@ export class SwarmFiles {
         ...record.swarm,
         coordinatorId: record.swarm.coordinatorId ?? ownerOf(path),
         dropped: record.swarm.dropped ?? 0,
+        // A file written before survey existed is a work swarm with no ballots.
+        mode: record.swarm.mode ?? 'work',
+        ballots: record.swarm.ballots ?? [],
       },
     }
   }
@@ -340,11 +357,31 @@ export function recordOf(swarm: Swarm, savedAt: number): PersistedSwarm {
         role: member.role,
         sessionId: member.sessionId,
         brief: member.brief,
+        // A work swarm records no concept unless one was given to the member.
+        ...(member.concept === undefined ? {} : { concept: member.concept }),
         createdAt: member.createdAt,
         state: member.state,
       })),
       posts: swarm.posts.map(post => postOf(post)),
+      // The new fields stay out of the file when they carry nothing, so a work
+      // swarm writes the same record it wrote before survey existed.
+      ...(swarm.mode === 'work' ? {} : { mode: swarm.mode }),
+      ...(swarm.ballots.size === 0 ? {} : { ballots: [...swarm.ballots.values()].map(ballot => ballotOf(ballot)) }),
     },
+  }
+}
+
+/**
+ * One ballot as the file records it.
+ * @param ballot - the stored ballot.
+ * @returns the ballot, with its ranking and reasons copied.
+ */
+function ballotOf(ballot: Ballot): PersistedBallot {
+  return {
+    from: ballot.from,
+    ranking: [...ballot.ranking],
+    reasons: { ...ballot.reasons },
+    at: ballot.at,
   }
 }
 
@@ -388,6 +425,7 @@ function isRecord(record: StoredRecord): boolean {
   if (swarm.coordinatorId !== undefined
     && (typeof swarm.coordinatorId !== 'string' || swarm.coordinatorId === '')) return false
   if (swarm.dropped !== undefined && !(Number.isInteger(swarm.dropped) && swarm.dropped >= 0)) return false
+  if (swarm.mode !== undefined && swarm.mode !== 'work' && swarm.mode !== 'survey') return false
   if (typeof swarm.title !== 'string' || typeof swarm.task !== 'string') return false
   if (typeof swarm.provider !== 'string' || typeof swarm.createdAt !== 'number') return false
   if (typeof swarm.closed !== 'boolean') return false
@@ -397,6 +435,19 @@ function isRecord(record: StoredRecord): boolean {
     if (!isMemberRole(member.role)) return false
     if (member.state !== 'running' && member.state !== 'waiting' && member.state !== 'killed') return false
     if (typeof member.brief !== 'string' || typeof member.createdAt !== 'number') return false
+    if (member.concept !== undefined && (typeof member.concept !== 'string' || member.concept === '')) return false
+  }
+  if (swarm.ballots !== undefined) {
+    if (!Array.isArray(swarm.ballots)) return false
+    for (const ballot of swarm.ballots) {
+      if (ballot === null || typeof ballot !== 'object') return false
+      if (typeof ballot.from !== 'string' || ballot.from === '') return false
+      if (typeof ballot.at !== 'number') return false
+      if (!Array.isArray(ballot.ranking)) return false
+      if (!ballot.ranking.every((name: unknown) => typeof name === 'string' && name !== '')) return false
+      if (ballot.reasons === null || typeof ballot.reasons !== 'object' || Array.isArray(ballot.reasons)) return false
+      if (Object.values(ballot.reasons).some((reason: unknown) => typeof reason !== 'string')) return false
+    }
   }
   for (const post of swarm.posts) {
     if (typeof post?.seq !== 'number' || typeof post.from !== 'string' || typeof post.text !== 'string') return false

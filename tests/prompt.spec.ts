@@ -27,10 +27,12 @@ function swarm(): Swarm {
     coordinatorId: 'coordinator',
     provider: 'spawn',
     createdAt: 0,
+    mode: 'work',
     members: new Map([
       ['parser', { name: 'parser', role: 'worker', sessionId: 'child-00000001', brief: 'b', createdAt: 1, state: 'waiting' }],
       ['verifier', { name: 'verifier', role: 'verifier', sessionId: 'child-00000002', brief: 'b', createdAt: 2, state: 'killed' }],
     ]),
+    ballots: new Map(),
     posts: [post(1, 'lead', ['parser'], 'start')],
     closed: false,
     nextSeq: 2,
@@ -111,11 +113,24 @@ describe('formatBoard', () => {
 describe('formatStatus', () => {
   it('lists the coordinator, member states, and the newest post', () => {
     const text = formatStatus(swarm(), { activity: new Map([['child-00000001', 'running']]), maxChars: 4000 })
-    expect(text).toContain('Swarm "tests" — 2 members, board #1–#1 of #1 written.')
+    // The fixture's verifier is killed, so the roster says how many are live.
+    expect(text).toContain('Swarm "tests" — 2 members (1 live), board #1–#1 of #1 written.')
     expect(text).toContain('@lead (coordinator) — this conversation')
     expect(text).toContain('@parser (worker) — running')
     expect(text).toContain('@verifier (verifier) — killed')
     expect(text).toContain('Last post: [#1] @lead → @parser: start')
+  })
+
+  it('counts a roster with no removed member without a live suffix', () => {
+    const allLive: Swarm = {
+      ...swarm(),
+      members: new Map([
+        ['parser', { name: 'parser', role: 'worker', sessionId: 'child-00000001', brief: 'b', createdAt: 1, state: 'waiting' }],
+      ]),
+    }
+    const text = formatStatus(allLive, { activity: new Map(), maxChars: 4000 })
+    expect(text).toContain('Swarm "tests" — 1 member, board #1–#1 of #1 written.')
+    expect(text).not.toContain('(1 live)')
   })
 
   it('says a swarm has no members, and one recovered swarm lost its board', () => {

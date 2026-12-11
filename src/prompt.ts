@@ -10,6 +10,7 @@ import type {
   DeliveryOutcome,
   MemberRole,
   Swarm,
+  SwarmMode,
   SwarmMember,
   UnreadableBranch,
 } from './types.ts'
@@ -44,6 +45,8 @@ export function titleFromTask(task: string): string {
 export function coordinatorBrief(input: {
   readonly title: string
   readonly task: string
+  /** Survey swarms brief the coordinator to define concepts and count votes. */
+  readonly mode?: SwarmMode
   readonly maxMembers: number
   readonly provider: string
   /** Board name of the auditor the runtime started, when it started one. */
@@ -55,17 +58,30 @@ export function coordinatorBrief(input: {
     readonly approvalAuthority: 'auditor' | 'user' | 'escalation'
   }
 }): string {
+  const survey = input.mode === 'survey'
   return [
-    `Swarm "${input.title}" is now running in this conversation, and you are its coordinator.`,
+    `Swarm "${input.title}" is now running in this conversation${survey ? ' as a survey swarm' : ''}, and you are its coordinator.`,
     '',
     'Task:',
     input.task,
     '',
-    'You do not do the technical work yourself. Split the task into pieces that do not collide, add one member per piece with `swarm_add_member`, and keep the swarm moving with `swarm_post`.',
-    '',
-    '- Give each file, package, or investigation track its own member, named after what it owns (`parser`, `api-tests`, `docs`).',
-    '- A brief states what the member owns, what it must not touch, and what done means. Members start with no memory of this conversation, so put everything they need in the brief.',
-    '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.',
+    ...(survey ? [
+      'You do not do the research yourself, and you do not decide the answer. A survey settles its question by the members voting: you define the concepts, relay the work, run the tally, and report it. Split the question into concepts that cannot collide, give each one to its own member with `swarm_add_member`, and keep the swarm moving with `swarm_post`.',
+      '',
+      '- Every member gets a **concept card** with these five fields: **lens** (the angle it reads the question from), **starting source class** (what it reads first), **prior hypothesis** (what it expects to find), **falsification condition** (what would show it wrong), and **evaluation weighting** (what it counts as evidence). Write that card as the member\'s `concept`; no two members may share one, and `swarm_add_member` refuses a duplicate.',
+      '- A brief states what the member owns, what it must not touch, and what done means, and it names the file path that member writes its findings to. Members start with no memory of this conversation, so put everything they need in the brief.',
+      '- Publish the voting rules on the board before anyone votes: peer-only Borda (each ballot ranks the other live members, and no member scores itself), ties are reported and never broken, and a shared first place is never agreement: the tally calls it a collapse when the orders agree under it (re-assign the concepts with `swarm_concept`, which keeps each member and changes only its lens, and run the round again) or convergence when they differ (report it with its dissent instead of spending a round). Every live member votes, the auditor included.',
+      '- A round needs at least three live members: with two, each ballot ranks the one other member and both end tied, so `swarm_tally` refuses and there is nothing to report as a decision.',
+      '- Wake every voter in one batched round: one `swarm_post` that mentions them all asks for the ballots in the same turn, and a straggler is woken by name.',
+      '- Then call `swarm_tally`. Report its table verbatim: every point total, the tie markers, the dissent, and the unanimity alarm when it fires.',
+      '- Your only permitted actions are define, relay, tally, report. You do not choose or weight the answer, you do not re-rank the table, and you do not curate the summary: the ballots decide, and the table is what you report.',
+    ] : [
+      'You do not do the technical work yourself. Split the task into pieces that do not collide, add one member per piece with `swarm_add_member`, and keep the swarm moving with `swarm_post`.',
+      '',
+      '- Give each file, package, or investigation track its own member, named after what it owns (`parser`, `api-tests`, `docs`).',
+      '- A brief states what the member owns, what it must not touch, and what done means. Members start with no memory of this conversation, so put everything they need in the brief.',
+      '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.',
+    ]),
     ...(input.gate === undefined ? [] : [
       '- This swarm is gated: you do not add members directly. `swarm_plan` carries the exact brief every member will start with, plus the user words the plan serves. The runtime posts it and wakes @auditor; end your turn, and the verdict wakes you.',
       '- On `pass`, start each approved assignment with `swarm_add_member({planId, assignmentId})`. The brief is fixed by the plan, so there is no way to add one. '
@@ -90,8 +106,13 @@ export function coordinatorBrief(input: {
     `- At most ${input.maxMembers} live members at once, the auditor included; a further add is refused until one is removed.`,
     '- A verifier report must name the exact command it ran and that command\'s exit status. A report without both is not a verification.',
     '- One auditor per swarm: a second `auditor` is refused.',
+    ...(survey
+      ? ['- `concept` is required and must be new: two live members may not hold the same one, compared trimmed, lowercased, and single-spaced.']
+      : []),
     '',
-    'Report one consolidated result to the user: what changed, how it was verified, and anything the swarm could not finish.',
+    ...(survey
+      ? ['Report the tally table verbatim to the user, with the dissent and the unanimity alarm when it fires: what each member concluded, what the ranked table counts, and anything the round could not settle. You do not add a winner of your own.']
+      : ['Report one consolidated result to the user: what changed, how it was verified, and anything the swarm could not finish.']),
     `Limits: every member runs in its own subagent session on the "${input.provider}" provider.`,
   ].join('\n')
 }
@@ -104,12 +125,17 @@ export function coordinatorBrief(input: {
 export function memberBrief(input: {
   readonly name: string
   readonly role: MemberRole
+  /** Survey members get a concept card and the voting rules. */
+  readonly mode?: SwarmMode
   readonly title: string
   readonly task: string
   readonly brief: string
+  /** The concept card this member owns, in a survey swarm. */
+  readonly concept?: string
   /** Live members at spawn time, excluding this one. */
   readonly roster: readonly { readonly name: string; readonly role: MemberRole }[]
 }): string {
+  const survey = input.mode === 'survey'
   const roleRules: Record<MemberRole, readonly string[]> = {
     worker: [],
     verifier: [
@@ -130,11 +156,28 @@ export function memberBrief(input: {
   const roster = input.roster.length === 0
     ? ['No other member existed when you were added; the coordinator adds them as the split grows.']
     : input.roster.map(member => `- @${member.name} (${member.role})`)
+  // A survey's rules come last: they are what this mode adds on top of the role.
+  const surveyRules = [
+    ...(input.concept === undefined ? [] : [
+      'Your concept is the one above, and it is your whole lens: read, measure, and reason from it, and do not read, restate, or extend another member\'s concept.',
+      'Write your findings to the file path your brief names, and post one digest on the board when that file is complete. Every claim carries its source and how you checked it; a claim without both is not a finding.',
+    ]),
+    'Vote when the coordinator wakes you to vote, with `swarm_vote`: rank the other live members by how well their conclusions survive your own falsification condition, best first, each exactly once, and never yourself.',
+    'Do not read the ballots of others before you vote. A ballot is private: `swarm_vote` records it in the swarm, the board keeps the discussion, and a tally is the only place a vote becomes visible.',
+    'A ballot wake is the one answer that is not a board post: cast it with `swarm_vote` and post no line for it.',
+  ]
   return [
     `You are @${input.name}, the ${input.role} on swarm "${input.title}". The coordinator is @${COORDINATOR_NAME}.`,
     '',
     'Your brief:',
     input.brief,
+    ...(survey && input.concept !== undefined
+      ? [
+          '',
+          'Your concept card:',
+          input.concept,
+        ]
+      : []),
     '',
     'The swarm task:',
     input.task,
@@ -149,6 +192,7 @@ export function memberBrief(input: {
     '- Do not message members privately; everything the swarm knows stays on the board.',
     '- When your piece is done, post a short report — what changed and how you checked it — then end your turn with a concise summary. The coordinator reads that summary when you settle.',
     ...roleRules[input.role],
+    ...(survey ? surveyRules : []),
   ].join('\n')
 }
 
@@ -205,6 +249,28 @@ function failureReason(entry: DeliveryOutcome): string {
   const detail = entry.reason === undefined ? '' : boundReason(entry.reason)
   if (entry.code === undefined) return detail === '' ? 'not delivered' : detail
   return detail === '' ? entry.code : `${entry.code}: ${detail}`
+}
+
+/**
+ * The message one member receives when its concept card is replaced.
+ *
+ * A survey re-runs a round with new lenses instead of new people, so the member
+ * must read the new card as its whole lens and keep its own vote independent.
+ * @param name - the member whose card changed.
+ * @param title - the swarm it belongs to.
+ * @param concept - the new concept card.
+ * @returns the exact text the member is woken with.
+ */
+export function formatConceptNotice(name: string, title: string, concept: string): string {
+  return [
+    `[concept reassigned] @${name}, swarm "${title}" runs this round under a new concept card.`,
+    '',
+    'Your new concept card:',
+    concept,
+    '',
+    'Everything else about your assignment stands. Read this card as your whole lens, do not carry over the previous '
+      + 'one, and vote on the other members\' conclusions with `swarm_vote` when the coordinator wakes you.',
+  ].join('\n')
 }
 
 /**
@@ -319,10 +385,19 @@ export function formatStatus(swarm: Swarm, report: StatusReport): string {
     ...(swarm.recovered ? ['recovered from the catalog after reload'] : []),
     ...(swarm.closed ? ['closed'] : []),
   ]
+  const mode = swarm.mode === 'survey' ? ' (survey)' : ''
+  // A removed member stays in the roster so the board can report it, but it is
+  // no longer a participant: a count that ignored that read as four members
+  // beside a ballot line about one live member.
+  const live = members.filter(member => member.state !== 'killed').length
+  const roster = live === members.length
+    ? `${String(members.length)} member${members.length === 1 ? '' : 's'}`
+    : `${String(members.length)} member${members.length === 1 ? '' : 's'} (${String(live)} live)`
   const lines = [
-    `Swarm "${swarm.title}" — ${members.length} member${members.length === 1 ? '' : 's'}, ${flags.join(', ')}.`,
+    `Swarm "${swarm.title}"${mode} — ${roster}, ${flags.join(', ')}.`,
     `Task: ${clip(swarm.task.replace(/\s+/g, ' ').trim(), 400)}`,
     ...(report.plan === undefined ? [] : [report.plan]),
+    ...(swarm.mode === 'survey' ? [ballotLine(swarm)] : []),
     '',
     `@${COORDINATOR_NAME} (coordinator) — this conversation`,
   ]
@@ -367,6 +442,21 @@ export function effectiveState(member: SwarmMember, activity: MemberActivity): E
  */
 function describeMember(member: SwarmMember, activity: MemberActivity): string {
   return `@${member.name} (${member.role}) — ${effectiveState(member, activity)}, session ${shortSession(member.sessionId)}`
+}
+
+/**
+ * The ballot line a survey swarm's status view carries.
+ * @param swarm - the survey swarm to describe.
+ * @returns how many live members voted, and which of them is still missing.
+ */
+function ballotLine(swarm: Swarm): string {
+  const live = [...swarm.members.values()].filter(member => member.state !== 'killed')
+  const missing = live
+    .filter(member => !swarm.ballots.has(member.name))
+    .map(member => `@${member.name}`)
+  if (live.length === 0) return 'Ballots: no live member to vote.'
+  if (missing.length === 0) return `Ballots: all ${String(live.length)} live members have voted.`
+  return `Ballots: ${String(live.length - missing.length)} of ${String(live.length)} live members have voted; missing ${missing.join(', ')}.`
 }
 
 /**

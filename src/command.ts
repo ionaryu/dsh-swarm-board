@@ -28,7 +28,7 @@ import {
 } from './runtime.ts'
 import { stopSwarm } from './stop.ts'
 import type { StopReport } from './snapshot-types.ts'
-import type { Swarm } from './types.ts'
+import type { Swarm, SwarmMode } from './types.ts'
 
 /**
  * Build the `/swarm` command.
@@ -39,9 +39,10 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
   return {
     name: 'swarm',
     description: 'Start a swarm: a coordinator splits the task across named members that coordinate on a shared board',
-    input: { hint: '<task> | status | stop | approve <planId>' },
+    input: { hint: '<task> | survey <task> | status | stop | approve <planId>' },
     async handler({ agent, rawInput, signal }) {
-      const request = rawInput.trim()
+      const { mode, body } = parseRequest(rawInput.trim())
+      const request = body
 
       if (request === '' || request === 'help') {
         // The same resolution `status` and `stop` use: a board restored from
@@ -107,6 +108,7 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       const swarm = runtime.store.create({
         title,
         task: request,
+        mode,
         coordinatorId: agent.id,
         provider: runtime.config.provider,
       })
@@ -124,6 +126,7 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
           coordinatorBrief({
             title,
             task: request,
+            mode,
             maxMembers: runtime.config.maxMembers,
             provider: runtime.config.provider,
             ...(auditor.member === undefined ? {} : { auditor: auditor.member.name }),
@@ -154,13 +157,38 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       // leaves the marker in place, because nothing was revived.
       clearStoppedRoot(agent.id)
       const audit = describeAuditor(runtime, auditor)
+      const survey = mode === 'survey'
       return {
         kind: 'success',
-        text: `Swarm "${title}" started.${audit === '' ? '' : ` ${audit}`}`
-          + ' The coordinator now splits the task into named members on a shared board; use /swarm status to watch it and /swarm stop to end it.',
+        text: `Swarm "${title}" started${survey ? ' in survey mode' : ''}.${audit === '' ? '' : ` ${audit}`} `
+          + (survey
+            ? 'Every member gets its own concept, the members vote, and the coordinator applies the tally; use /swarm status to watch it and /swarm stop to end it.'
+            : 'The coordinator now splits the task into named members on a shared board; use /swarm status to watch it and /swarm stop to end it.'),
       }
     },
   }
+}
+
+/** One `/swarm` request: the mode it names and the request the rest acts on. */
+interface SwarmRequest {
+  readonly mode: SwarmMode
+  /** The request after the mode word, or the whole input when it names none. */
+  readonly body: string
+}
+
+/**
+ * Split the mode word off one `/swarm` request.
+ *
+ * `survey` as the first word selects the survey mode. A task that begins with
+ * that word therefore cannot be started unchanged: the word is the documented
+ * way to name the mode, so it is read as one.
+ * @param input - the command's trimmed input.
+ * @returns the mode and the request the command acts on.
+ */
+function parseRequest(input: string): SwarmRequest {
+  if (input === 'survey') return { mode: 'survey', body: '' }
+  if (input.startsWith('survey ')) return { mode: 'survey', body: input.slice('survey'.length).trim() }
+  return { mode: 'work', body: input }
 }
 
 /**
@@ -228,11 +256,13 @@ function isCoordinatorRoot(runtime: SwarmRuntime, agent: Agent): boolean {
  */
 function usage(runtime: SwarmRuntime, existing: Swarm | undefined): string {
   const lines = [
-    'Swarm: one coordinator splits a task across named members that coordinate on a shared board.',
+    'Swarm: one coordinator runs a task across named members that coordinate on a shared board.',
     '',
-    '- `/swarm <task>` starts a swarm for this conversation.',
+    '- `/swarm <task>` starts a swarm for this conversation: the coordinator divides the work.',
+    '- `/swarm survey <task>` starts a survey swarm: every member gets its own concept, the members vote, and the coordinator applies the tally.',
     '- `/swarm status` shows members, activity, and the newest post.',
     '- `/swarm stop` stops every member and ends the swarm.',
+    '- `/swarm survey` with no task, and `/swarm survey status` and `/swarm survey stop`, mean the same as the plain forms.',
     ...(runtime.config.gate === 'plan'
       ? [
           '- `/swarm approve <planId>` approves the pending plan on your authority, without stopping the swarm.',

@@ -156,6 +156,14 @@ export interface SnapshotSwarm {
   readonly task: string
   readonly provider: string
   readonly status: SnapshotStatus
+  /** Which mode the swarm runs; a payload from before survey omits it and means work. */
+  readonly mode?: 'work' | 'survey'
+  /** Ballot progress of a survey swarm; a work swarm omits it. */
+  readonly ballots?: {
+    readonly voted: number
+    readonly live: number
+    readonly missing: readonly string[]
+  }
   /** Membership was rebuilt from the subagent catalog after a reload. */
   readonly recovered: boolean
   /** The title is the recovery placeholder, so the panel shows its own headline. */

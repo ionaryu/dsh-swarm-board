@@ -34,6 +34,8 @@ export interface StartMemberInput {
   readonly role: MemberRole
   /** What the member owns, what it must not touch, and what done means. */
   readonly brief: string
+  /** The concept card the member owns; a survey member gets its own lens. */
+  readonly concept?: string
   /** Cancellation of the start, forwarded from the call that asked for it. */
   readonly signal: AbortSignal
   /** A per-call model id, when the caller chose one over the configured one. */
@@ -67,9 +69,11 @@ export async function startMember(
       text: memberBrief({
         name: input.name,
         role: input.role,
+        mode: input.swarm.mode,
         title: input.swarm.title,
         task: input.swarm.task,
         brief: input.brief,
+        ...(input.concept === undefined ? {} : { concept: input.concept }),
         roster: liveMembers(input.swarm).map(member => ({ name: member.name, role: member.role })),
       }),
     }],
@@ -82,6 +86,7 @@ export async function startMember(
     role: input.role,
     sessionId: activation.childId,
     brief: input.brief,
+    ...(input.concept === undefined ? {} : { concept: input.concept }),
     createdAt: runtime.store.now(),
     state: 'running',
     run: activation,

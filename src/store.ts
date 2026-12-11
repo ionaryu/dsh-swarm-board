@@ -11,9 +11,11 @@
  */
 
 import type {
+  Ballot,
   BoardPost,
   DeliveryOutcome,
   Swarm,
+  SwarmMode,
   SwarmMember,
   UnreadableBranch,
 } from './types.ts'
@@ -45,6 +47,8 @@ export interface BoardSpan {
 export interface NewSwarm {
   readonly title: string
   readonly task: string
+  /** Which mode the swarm runs; `work` when the caller does not name one. */
+  readonly mode?: SwarmMode
   readonly coordinatorId: string
   readonly provider: string
   /** Membership came from the subagent catalog, not from this process's memory. */
@@ -82,10 +86,12 @@ export class SwarmStore {
     const swarm: Swarm = {
       title: input.title,
       task: input.task,
+      mode: input.mode ?? 'work',
       coordinatorId: input.coordinatorId,
       provider: input.provider,
       createdAt: this.now(),
       members: new Map(),
+      ballots: new Map(),
       posts: [],
       closed: false,
       nextSeq: 1,
@@ -109,22 +115,28 @@ export class SwarmStore {
   restore(input: {
     readonly title: string
     readonly task: string
+    /** Which mode the swarm ran; a file from before survey restores as `work`. */
+    readonly mode?: SwarmMode
     readonly coordinatorId: string
     readonly provider: string
     readonly createdAt: number
     readonly closed: boolean
     /** Posts the saved board had already dropped; an older file omits it. */
     readonly droppedPosts?: number
+    /** Ballots the saved record held; an older file omits them. */
+    readonly ballots?: readonly Ballot[]
     readonly members: readonly SwarmMember[]
     readonly posts: readonly BoardPost[]
   }): Swarm {
     const swarm: Swarm = {
       title: input.title,
       task: input.task,
+      mode: input.mode ?? 'work',
       coordinatorId: input.coordinatorId,
       provider: input.provider,
       createdAt: input.createdAt,
       members: new Map(),
+      ballots: new Map((input.ballots ?? []).map(ballot => [ballot.from, ballot])),
       posts: [...input.posts],
       closed: input.closed,
       nextSeq: (input.posts.at(-1)?.seq ?? 0) + 1,
@@ -186,7 +198,8 @@ export class SwarmStore {
    *
    * The member record stays so the board can report it and so its name keeps
    * failing for replacement work; only the session index is dropped, which is
-   * what makes a later tool call from that session unreachable.
+   * what makes a later tool call from that session unreachable. A ballot the
+   * member cast goes with it: a removed member is no longer part of the round.
    * @param swarm - the owning swarm.
    * @param name - the member to remove.
    * @returns the removed member, or undefined when no member has that name.
@@ -195,7 +208,35 @@ export class SwarmStore {
     const member = swarm.members.get(name)
     if (member === undefined) return undefined
     member.state = 'killed'
+    swarm.ballots.delete(name)
     if (this.byMember.get(member.sessionId) === swarm) this.byMember.delete(member.sessionId)
+    return member
+  }
+
+  /**
+   * Record one ballot, replacing the voter's earlier one.
+   * @param swarm - the owning swarm.
+   * @param ballot - the ballot as its author cast it.
+   */
+  recordBallot(swarm: Swarm, ballot: Ballot): void {
+    swarm.ballots.set(ballot.from, ballot)
+  }
+
+  /**
+   * Replace one live member's concept card.
+   *
+   * A survey re-runs a round with new lenses, and a member that already exists
+   * can take the new card: only the member record changes, so the session keeps
+   * its history instead of being torn down and started again.
+   * @param swarm - the owning swarm.
+   * @param name - the member whose card changes.
+   * @param concept - the new card, already validated as distinct.
+   * @returns the member, or undefined when no live member has that name.
+   */
+  setConcept(swarm: Swarm, name: string, concept: string): SwarmMember | undefined {
+    const member = swarm.members.get(name)
+    if (member === undefined || member.state === 'killed') return undefined
+    member.concept = concept
     return member
   }
 

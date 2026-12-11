@@ -370,6 +370,9 @@ export function buildSwarmView(
   // A stopped swarm has no team left: every member was removed when it closed,
   // so the panel reads as a finished run rather than a roster of the removed.
   const listed = swarm.closed ? [] : [...swarm.members.values()]
+  // Ballot progress follows the live roster, which is what `swarm_tally` checks.
+  const liveRoster = [...swarm.members.values()].filter(member => member.state !== 'killed')
+  const missingBallots = liveRoster.filter(member => !swarm.ballots.has(member.name)).map(member => member.name)
   const members = listed
     .map(member => memberView(member, report, options.briefChars, facts, stats.get(member.name) ?? EMPTY_POST_STATS))
   return {
@@ -377,6 +380,16 @@ export function buildSwarmView(
     task: swarm.task,
     provider: swarm.provider,
     status: swarm.closed ? 'closed' : 'active',
+    mode: swarm.mode,
+    ...(swarm.mode === 'survey'
+      ? {
+        ballots: {
+          voted: liveRoster.length - missingBallots.length,
+          live: liveRoster.length,
+          missing: missingBallots,
+        },
+      }
+      : {}),
     recovered: swarm.recovered,
     // The placeholders are host text; these flags let the panel replace them
     // with its own localized copy instead of printing a parenthetical.

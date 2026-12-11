@@ -20,7 +20,7 @@ import {
   takeAssignment,
   type PlanDraft,
 } from './gate.ts'
-import { deliverPost } from './deliver.ts'
+import { deliverPost, sendDirect } from './deliver.ts'
 import {
   COORDINATOR_NAME,
   memberNameProblem,
@@ -31,12 +31,24 @@ import {
 import { startMember, takenNames } from './member.ts'
 import {
   boardHeader,
+  formatConceptNotice,
   formatBoard,
   formatPost,
   formatStatus,
   summarizeDelivery,
   type BoardPage,
 } from './prompt.ts'
+import {
+  conceptProblem,
+  formatTally,
+  markTallied,
+  missingBallots,
+  normalizeConcept,
+  readBallot,
+  staleBallots,
+  tallyOf,
+  tallyRepeated,
+} from './survey.ts'
 import {
   auditorOf,
   liveMembers,
@@ -96,6 +108,9 @@ export function createSwarmTools(runtime: SwarmRuntime): ToolDefinition[] {
     postTool(runtime),
     readTool(runtime),
     statusTool(runtime),
+    voteTool(runtime),
+    tallyTool(runtime),
+    conceptTool(runtime),
     removeTool(runtime),
   ]
 }
@@ -250,10 +265,12 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       (gated
         ? 'Start one member from an approved plan. Pass the plan id and assignment id; the runtime starts the member '
           + 'with the exact brief the auditor approved, so no new brief can be written here. Only a plan the auditor '
-          + 'passed is usable, and each assignment starts once.'
+          + 'passed is usable, and each assignment starts once. In a survey swarm, pass the member\'s own `concept` card '
+          + 'too: two live members may not share one.'
         : 'Add a named member to the current swarm and start its first turn. The member runs in its own subagent session '
           + 'with a clean context, so its brief must carry everything it needs. Only the swarm coordinator may add members. '
-          + 'A swarm keeps at most one auditor, and the runtime may already have started it.'),
+          + 'A swarm keeps at most one auditor, and the runtime may already have started it. In a survey swarm `concept` '
+          + 'is required: every member gets its own concept card, and two live members may not share one.'),
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -267,6 +284,10 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
             assignmentId: {
               type: 'string',
               description: 'One assignment id from that plan (`a1`, `a2`, ...). It starts once; a closed assignment needs a new plan.',
+            },
+            concept: {
+              type: 'string',
+              description: 'The member\'s concept card: its lens, starting source class, prior hypothesis, falsification condition, and evaluation weighting. Required in a survey swarm; a work swarm only records it.',
             },
             model: {
               type: 'string',
@@ -287,6 +308,10 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
               type: 'string',
               description: 'What this member owns, what it must not touch, and what done means. It starts with no memory of this conversation.',
             },
+            concept: {
+              type: 'string',
+              description: 'The member\'s concept card: its lens, starting source class, prior hypothesis, falsification condition, and evaluation weighting. Required in a survey swarm; a work swarm only records it.',
+            },
             model: {
               type: 'string',
               description: 'Optional model id for this member, when the configured provider supports choosing one.',
@@ -299,6 +324,14 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       const swarm = await requireCoordinator(runtime, agent)
       const input = asRecord(args)
       const model = optionalText(input.model, 'model', 200)
+      const concept = optionalText(input.concept, 'concept', runtime.config.maxBriefChars)
+      if (swarm.mode === 'survey' && concept === undefined) {
+        throw new Error('concept must be a non-empty string: every member of a survey gets its own concept card')
+      }
+      if (concept !== undefined) {
+        const problem = conceptProblem(swarm, concept)
+        if (problem !== undefined) throw new Error(`concept: ${problem}`)
+      }
       const spec = gated ? plannedSpec(swarm, input) : freeSpec(input, runtime)
       const { name, role, brief } = spec
 
@@ -357,6 +390,7 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
           name,
           role,
           brief,
+          ...(concept === undefined ? {} : { concept }),
           signal: exec.signal,
           ...(model === undefined ? {} : { model }),
         })
@@ -518,6 +552,215 @@ function statusTool(runtime: SwarmRuntime): ToolDefinition {
       const report = await memberActivity(runtime, swarm)
       const plan = planStatusLine(swarm)
       return formatStatus(swarm, plan === undefined ? report : { ...report, plan })
+    },
+  }
+}
+
+/**
+ * `swarm_vote`: cast one private ballot in a survey swarm.
+ * @param runtime - services, store, and configuration.
+ * @returns the tool definition.
+ */
+function voteTool(runtime: SwarmRuntime): ToolDefinition {
+  return {
+    name: 'swarm_vote',
+    description:
+      'Record your ballot in a survey swarm. `ranking` is your preference order over the conclusions of the other live '
+      + 'members, best first: each of them exactly once, no duplicates, and never yourself. `reasons` may attach one short '
+      + 'sentence to any name you ranked. A later vote replaces your earlier ballot. No member sees your ranking before the '
+      + 'tally — the result reports only that yours was recorded and how many live members have voted — and the tally then '
+      + 'quotes every ballot so the decision is auditable. Any live member may '
+      + 'vote; the coordinator may not. Survey swarms only.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ranking'],
+      properties: {
+        ranking: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'The other live members, best first: each exactly once, no duplicates, and never yourself.',
+        },
+        reasons: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'Optional one-sentence reason per ranked name, at most 200 characters each, and only for names in `ranking`.',
+        },
+      },
+    },
+    output: textOutput,
+    async execute(args, exec) {
+      const { swarm, name } = await requireMemberSwarm(runtime, requireAgent(exec))
+      if (swarm.mode !== 'survey') {
+        throw new Error(
+          'swarm_vote is a survey tool: this swarm divides work instead of voting, so it has no ballots to cast',
+        )
+      }
+      if (name === COORDINATOR_NAME) {
+        throw new Error(
+          `the coordinator does not vote: @${name} defines the concepts and counts the ballots, and only the members decide`,
+        )
+      }
+      const input = asRecord(args)
+      const ballot = readBallot(swarm, name, { ranking: input.ranking, reasons: input.reasons })
+      const replacing = swarm.ballots.has(name)
+      runtime.store.recordBallot(swarm, {
+        from: name,
+        ranking: ballot.ranking,
+        reasons: ballot.reasons,
+        at: runtime.store.now(),
+      })
+      await persistSwarm(runtime, swarm)
+      const live = liveMembers(swarm)
+      const voted = live.filter(member => swarm.ballots.has(member.name)).length
+      return `Ballot recorded for @${name}.${replacing ? ' It replaces the ballot you recorded earlier.' : ''} `
+        + `${String(voted)} of ${String(live.length)} live members have voted.`
+    },
+  }
+}
+
+/**
+ * `swarm_tally`: count the survey's ballots, without deciding anything else.
+ * @param runtime - services, store, and configuration.
+ * @returns the tool definition.
+ */
+function tallyTool(runtime: SwarmRuntime): ToolDefinition {
+  return {
+    name: 'swarm_tally',
+    description:
+      'Count the survey\'s ballots, deterministically and peer-only. Coordinator only, survey swarms only. Refuses while '
+      + 'any live member has not voted, naming who is missing, and refuses a ballot that no longer ranks the live members '
+      + 'exactly. Points: each ballot ranks the live members other than its author, and for a ballot over M candidates rank '
+      + 'position r (0-based) earns M - r, so no candidate is scored by its own ballot. Returns total points per candidate, '
+      + 'first-place counts, the voter count, and the full ranking with ties preserved: equal totals share a rank and are '
+      + 'never broken. Also returns the dissent (which voters ranked a candidate last or never first), a unanimity alarm '
+      + 'the mean order agreement under the first place, and an alarm that fires when every voter that ranked a candidate '
+      + 'put it first: `collapse` when the orders agree under it, meaning the lenses produced one answer and the round is '
+      + 'run again with new concept cards, and `convergence` when they differ, meaning the lenses stayed apart and shared '
+      + 'a top choice, which is reported with its dissent rather than spent again. Neither is a result to report as '
+      + 'agreement. The ballots themselves are returned too, so the decision is auditable. It computes and never '
+      + 'recommends, re-ranks, or picks a winner, and it posts nothing. It refuses to repeat a tally over the same ballots: '
+      + 'an added or replaced ballot changes that set, and `revote: true` re-counts the same one deliberately. The guard is '
+      + 'per process, so a plugin reload forgets the last table and a tally then runs again.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        revote: {
+          type: 'boolean',
+          description: 'Count the same ballots again even though no new one arrived since the last tally. Omit it otherwise: a stale table must not be mistaken for a fresh one.',
+        },
+      },
+    },
+    output: textOutput,
+    async execute(args, exec) {
+      const agent = requireAgent(exec)
+      const swarm = await requireCoordinator(runtime, agent)
+      if (swarm.mode !== 'survey') {
+        throw new Error(
+          'swarm_tally is a survey tool: this swarm divides work instead of voting, so it has no ballots to count',
+        )
+      }
+      const input = asRecord(args)
+      const revote = optionalBoolean(input.revote, 'revote') ?? false
+      if (liveMembers(swarm).length < 3) {
+        throw new Error(
+          'a tally needs at least three live members: with two, each ballot ranks the one other member and both end tied, '
+          + 'so the round cannot decide anything. Add a member and wake it to vote',
+        )
+      }
+      const missing = missingBallots(swarm)
+      if (missing.length > 0) {
+        throw new Error(`not every live member has voted; missing ${missing.map(name => `@${name}`).join(', ')}`)
+      }
+      const stale = staleBallots(swarm)
+      if (stale.length > 0) {
+        throw new Error(
+          'these ballots no longer rank the live members exactly, so wake them to vote again: '
+          + stale.map(name => `@${name}`).join(', '),
+        )
+      }
+      if (!revote && tallyRepeated(swarm)) {
+        throw new Error(
+          'TALLY_REPEATED: these ballots were already counted and nothing changed since; wake a voter for a new ballot, '
+          + 'or pass revote: true to count them again',
+        )
+      }
+      const tally = tallyOf(swarm)
+      markTallied(swarm)
+      return formatTally(swarm, tally, runtime.config.maxPostChars)
+    },
+  }
+}
+
+/**
+ * `swarm_concept`: replace one live member's concept card and tell it the new one.
+ * @param runtime - services, store, and configuration.
+ * @returns the tool definition.
+ */
+function conceptTool(runtime: SwarmRuntime): ToolDefinition {
+  return {
+    name: 'swarm_concept',
+    description:
+      'Replace one live member\'s concept card and wake that member with the new card, so a survey re-runs a round with '
+      + 'new lenses without removing and re-creating the member. The card must be new among the live members. Coordinator '
+      + 'only, survey swarms only. The member keeps its session, its board history and its place in the round; only the '
+      + 'lens changes. A wake that fails is reported, and the card is recorded anyway.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name', 'concept'],
+      properties: {
+        name: {
+          type: 'string',
+          description: 'The live member whose concept card changes.',
+        },
+        concept: {
+          type: 'string',
+          description: 'The new card: its lens, starting source class, prior hypothesis, falsification condition, and evaluation weighting.',
+        },
+      },
+    },
+    output: textOutput,
+    async execute(args, exec) {
+      const agent = requireAgent(exec)
+      const swarm = await requireCoordinator(runtime, agent)
+      if (swarm.mode !== 'survey') {
+        throw new Error(
+          'swarm_concept is a survey tool: this swarm divides work instead of running concept rounds, so it has no card to replace',
+        )
+      }
+      const input = asRecord(args)
+      const name = requiredName(input.name)
+      const concept = requiredText(input.concept, 'concept', runtime.config.maxBriefChars)
+      const member = swarm.members.get(name)
+      if (member === undefined || member.state === 'killed') {
+        throw new Error(`@${name} is not a live member of this swarm, so it has no card to replace`)
+      }
+      const wanted = normalizeConcept(concept)
+      for (const other of liveMembers(swarm)) {
+        if (other.name === name || other.concept === undefined) continue
+        if (normalizeConcept(other.concept) === wanted) {
+          throw new Error(`concept: @${other.name} already holds that concept; every live member needs its own card`)
+        }
+      }
+      const previous = member.concept
+      runtime.store.setConcept(swarm, name, concept)
+      runtime.store.append(swarm, {
+        from: 'swarm',
+        to: [],
+        text: `@${name} concept reassigned`,
+        time: runtime.store.now(),
+        notice: true,
+      })
+      await persistSwarm(runtime, swarm)
+      // The record alone would leave the member working from the card it was
+      // started with, so the wake is what makes the replacement real.
+      const sent = await sendDirect(runtime, swarm, name, formatConceptNotice(name, swarm.title, concept), agent, exec.signal)
+      const replaced = previous === undefined ? 'Assigned' : 'Replaced'
+      return sent.ok
+        ? `${replaced} the concept card of @${name} and woke it with the new one. It keeps its session, its board history and its place in the round.`
+        : `${replaced} the concept card of @${name}, but it was not woken (${sent.reason ?? 'no reason reported'}); the card is recorded, so mention it by name to deliver it.`
     },
   }
 }
@@ -756,6 +999,18 @@ function optionalInteger(value: unknown, key: string): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
     throw new Error(`${key} must be an integer`)
   }
+  return value
+}
+
+/**
+ * Read an optional boolean argument.
+ * @param value - the supplied value.
+ * @param key - the parameter name, for the error.
+ * @returns the boolean, or undefined when omitted.
+ */
+function optionalBoolean(value: unknown, key: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw new Error(`${key} must be true or false`)
   return value
 }
 

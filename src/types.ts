@@ -18,12 +18,23 @@ export type MemberRole = 'worker' | 'verifier' | 'monitor' | 'auditor'
 /** Running a turn, waiting for a mention, or removed from the swarm. */
 export type MemberState = 'running' | 'waiting' | 'killed'
 
+/**
+ * What shape of work one swarm runs.
+ *
+ * `work` divides the task into pieces that do not collide. `survey` gives every
+ * member its own concept instead, and settles the question by the members'
+ * ballots rather than by the coordinator.
+ */
+export type SwarmMode = 'work' | 'survey'
+
 /** One named participant, backed by exactly one subagent session. */
 export interface SwarmMember {
   readonly name: string
   readonly role: MemberRole
   readonly sessionId: string
   readonly brief: string
+  /** The concept card a survey member owns; absent in a work swarm. */
+  concept?: string
   readonly createdAt: number
   state: MemberState
   /** The activation receipt, kept so removal can stop the member's work. */
@@ -75,14 +86,35 @@ export interface BoardPost {
   readonly delivery: readonly DeliveryOutcome[]
 }
 
+/**
+ * One member's ranked preference, cast in a survey swarm.
+ *
+ * A ballot is peer-only: it ranks the live members other than its author, so no
+ * member ever scores itself. Ballots stay in the swarm record rather than on the
+ * board, because a vote is private until a tally reports the aggregate.
+ */
+export interface Ballot {
+  /** Board name of the member that cast it. */
+  readonly from: string
+  /** The other live members, best first, each exactly once. */
+  readonly ranking: readonly string[]
+  /** One short sentence per ranked name; empty when the voter gave none. */
+  readonly reasons: Readonly<Record<string, string>>
+  readonly at: number
+}
+
 /** One swarm, owned by the conversation whose coordinator started it. */
 export interface Swarm {
   readonly title: string
   readonly task: string
+  /** Which mode this swarm runs; every swarm started before survey existed is `work`. */
+  readonly mode: SwarmMode
   readonly coordinatorId: string
   readonly provider: string
   readonly createdAt: number
   readonly members: Map<string, SwarmMember>
+  /** One ballot per voting member, keyed by its author's board name. */
+  ballots: Map<string, Ballot>
   readonly posts: BoardPost[]
   closed: boolean
   nextSeq: number

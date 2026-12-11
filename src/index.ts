@@ -3,8 +3,10 @@
  *
  * `/swarm <task>` turns the conversation into a swarm coordinator: it splits
  * the task across named members, each running in its own subagent session, and
- * they coordinate on one shared board with `@name` mentions. The coordinator
- * and every member get the same seven tools, scoped by the session they run in.
+ * they coordinate on one shared board with `@name` mentions. `/swarm survey
+ * <task>` rings the same change with one concept per member and a vote the
+ * coordinator cannot overrule. The coordinator and every member get the same
+ * nine tools, scoped by the session they run in.
  *
  * The panel's browser half reads one route this fiber registers; the route is
  * read-only and exists only where a web server is composed.

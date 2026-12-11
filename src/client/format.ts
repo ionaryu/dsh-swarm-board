@@ -141,8 +141,12 @@ export function countsLine(swarm: SnapshotSwarm, t: SwarmTranslate): string {
   const total = swarm.counts.members.total
   const posts = swarm.counts.posts
   const parts = [
+    ...(swarm.mode === 'survey' ? [t('modeSurvey')] : []),
     total === 0 ? t('membersNone') : total === 1 ? t('membersOne') : t('members', { count: total }),
     posts === 1 ? t('postsOne') : t('posts', { count: posts }),
+    ...(swarm.ballots === undefined
+      ? []
+      : [t('ballotsLine', { voted: swarm.ballots.voted, live: swarm.ballots.live })]),
   ]
   if (swarm.counts.dropped > 0) parts.push(t('dropped', { count: swarm.counts.dropped }))
   if (swarm.counts.failedDeliveries > 0) parts.push(t('undelivered', { count: swarm.counts.failedDeliveries }))
