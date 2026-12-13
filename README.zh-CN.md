@@ -46,7 +46,7 @@ dsh plugin --profile web add file:<path-to-checkout>
 
 一个对话同一时间只运行一个 swarm，且只有对话根可以启动、查看或停止它；被委派的成员会被拒绝。
 
-swarm 只会在能接收后续消息的子 agent provider 上启动，因为一次提及就是一条后续消息：该 provider 必须实现 `prepareContinuable`，`spawn` 和 `fork` 都实现了它。一次性 provider——例如 ACP、Codex 或 Claude Code，以及任何未实现它的 provider——无法运行成员，因此 `/swarm <task>` 会拒绝在其上启动并说明原因，而不是在第一次提及时失败。`swarm_add_member` 会重新检查，因为 provider 行可能在插件加载之后被添加或移除。
+swarm 只会在能接收后续消息的子 agent provider 上启动，因为一次提及就是一条后续消息：该 provider 必须声明 `continuable`，`spawn` 和 `fork` 都声明了它。一次性 provider——例如 ACP、Codex 或 Claude Code，以及任何未声明它的 provider——无法运行成员，因此 `/swarm <task>` 会拒绝在其上启动并说明原因，而不是在第一次提及时失败。`swarm_add_member` 会重新检查，因为 provider 行可能在插件加载之后被添加或移除。
 
 `/swarm status` 会以三种状态之一作答：本对话没有 swarm（没有记录，名录也无法重建出任何东西）、存在一个 swarm 但显示 `Members: none.`，或每个成员一行，带角色、活动和会话 id。读取无法描述的任何名录分支都会得到自己的一行 `Unreadable:`，写明该分支、原因（`corrupt`、`unsupported` 或 `unavailable`），以及该原因对该列表意味着什么，因此无法读取的分支永远不会读起来像一个不存在的成员。重新加载后重建的 swarm 还会说明它的公告板历史没有被恢复。
 
@@ -58,7 +58,7 @@ swarm 只会在能接收后续消息的子 agent provider 上启动，因为一�
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `provider` | `spawn` | 运行成员所用的子 agent provider。它必须支持 `prepareContinuable`；`fork` 会让子 agent 继承该对话。 |
+| `provider` | `spawn` | 运行成员所用的子 agent provider。它必须声明 `continuable`；`fork` 会让子 agent 继承该对话。 |
 | `maxMembers` | `8` | 单个 swarm 的存活成员上限（1–32）。 |
 | `auditor` | `true` | 每个 swarm 都启动一名 `auditor`，且在向协调者下达指令之前启动，并告知协调者要回应它的裁定。`false` 不启动任何审计者，并去掉该指令；该角色仍可手动添加。`maxMembers` < 2 的 swarm 不会获得审计者，因为审计者会占掉一个本该用于工作的名额。 |
 | `gate` | `off` | `plan` 开启计划门禁：协调者用 `swarm_plan` 提交确切的成员简报，审计者对此作答，计划获批之前没有任何成员会启动。需要 `auditor: true`。 |

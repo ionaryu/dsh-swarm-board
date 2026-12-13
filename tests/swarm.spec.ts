@@ -37,7 +37,7 @@ interface FakeOptions {
   readonly failDispose?: boolean
   /** Rows always appended to the catalog read, such as diagnostics. */
   readonly extraRows?: readonly Record<string, unknown>[]
-  /** Provider names registered with `prepareContinuable`. */
+  /** Provider names registered with `continuable`. */
   readonly providers?: readonly string[]
   /** Provider names registered without it, so they cannot take a follow-up. */
   readonly oneShotProviders?: readonly string[]
@@ -149,7 +149,7 @@ function createServices(options: FakeOptions = {}): Services {
     getProvider(name: string): Record<string, unknown> | undefined {
       if (oneShot.has(name)) return { name, capabilities: {}, inheritsParentContext: false }
       if (!providers.has(name)) return undefined
-      return { name, capabilities: {}, inheritsParentContext: false, prepareContinuable: async () => ({}) }
+      return { name, capabilities: {}, inheritsParentContext: false, continuable: true }
     },
     async listDescendants(): Promise<Array<Record<string, unknown>>> {
       const waiting = gate

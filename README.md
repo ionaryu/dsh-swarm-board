@@ -46,7 +46,7 @@ In the Web GUI, **Plugins** → **Add plugin** installs a local directory the sa
 
 One swarm runs per conversation at a time, and only the conversation root can start, inspect, or stop it; a delegated member is refused.
 
-A swarm starts only on a subagent provider that can take a follow-up message, because a mention is a follow-up: the provider must implement `prepareContinuable`, which `spawn` and `fork` do. A one-shot provider — such as ACP, Codex, or Claude Code, or any provider registered without it — cannot run members, so `/swarm <task>` refuses to start on one and names the reason instead of failing on the first mention. `swarm_add_member` re-checks, because a provider row can be added or removed after the plugin loads.
+A swarm starts only on a subagent provider that can take a follow-up message, because a mention is a follow-up: the provider must declare `continuable`, which `spawn` and `fork` do. A one-shot provider — such as ACP, Codex, or Claude Code, or any provider registered without it — cannot run members, so `/swarm <task>` refuses to start on one and names the reason instead of failing on the first mention. `swarm_add_member` re-checks, because a provider row can be added or removed after the plugin loads.
 
 `/swarm status` answers with one of three states: no swarm in this conversation (no record, and nothing the catalog can rebuild), a swarm with `Members: none.`, or one line per member with role, activity, and session id. Any catalog branch the read could not describe gets its own `Unreadable:` line naming the branch, its reason (`corrupt`, `unsupported`, or `unavailable`), and what that reason means for the listing, so an unreadable branch never reads as an absent member. A swarm rebuilt after a reload also says that its board history was not restored.
 
@@ -58,7 +58,7 @@ Every field is optional and validated when the row loads.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `provider` | `spawn` | Subagent provider that runs members. It must support `prepareContinuable`; `fork` makes children inherit the conversation. |
+| `provider` | `spawn` | Subagent provider that runs members. It must declare `continuable`; `fork` makes children inherit the conversation. |
 | `maxMembers` | `8` | Live member ceiling for one swarm (1–32). |
 | `auditor` | `true` | Start one `auditor` with every swarm, before the coordinator is instructed, and tell the coordinator to answer its verdicts. `false` starts none and drops that instruction; the role is still addable by hand. A swarm with `maxMembers` < 2 gets none, because the auditor would leave no slot for the work. |
 | `gate` | `off` | `plan` turns on the plan gate: the coordinator submits `swarm_plan` with the exact member briefs, the auditor answers it, and no member starts until the plan is approved. Requires `auditor: true`. |

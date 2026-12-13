@@ -554,8 +554,8 @@ export async function stopMember(
 /**
  * Why the configured subagent provider cannot run swarm members.
  *
- * A provider registers with `start` or `prepareContinuable`, but only
- * `prepareContinuable` children accept a follow-up message — and a mention is a
+ * A provider starts children with `start`, but only one that declares
+ * `continuable: true` gives them follow-up input — and a mention is a
  * follow-up. Checking at `/swarm <task>` names the problem while a human is
  * present to fix the profile; the tools re-check because a provider row can be
  * added or removed after this plugin loads.
@@ -574,10 +574,10 @@ export function providerProblem(runtime: SwarmRuntime, name: string): string | u
   if (provider === undefined) {
     return `no subagent provider named "${name}" is registered; providers are configured in the profile that loads this plugin`
   }
-  if (provider.prepareContinuable === undefined) {
+  if (provider.continuable !== true) {
     return `subagent provider "${name}" cannot take a follow-up message, and a member is woken by a mention; `
       + 'the subagent service refuses such a child with "does not accept follow-up input" (NOT_CONTINUABLE). '
-      + `Use a provider that implements prepareContinuable, such as "spawn" or "fork".`
+      + `Use a provider that declares continuable, such as "spawn" or "fork".`
   }
   return undefined
 }

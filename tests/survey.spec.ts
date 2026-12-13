@@ -90,7 +90,7 @@ function createServices(): Services {
       return { id: rootId }
     },
     getProvider(name: string): Record<string, unknown> {
-      return { name, capabilities: {}, inheritsParentContext: false, prepareContinuable: async () => ({}) }
+      return { name, capabilities: {}, inheritsParentContext: false, continuable: true }
     },
     async listDescendants(): Promise<Array<Record<string, unknown>>> {
       return rows.map(row => ({ ...row, activity: 'inactive' }))

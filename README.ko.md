@@ -46,7 +46,7 @@ dsh plugin --profile web add file:<path-to-checkout>
 
 한 대화에서는 한 번에 스웜 하나만 실행되며, 시작·조회·중지는 대화 루트만 할 수 있습니다. 위임된 멤버는 거부됩니다.
 
-스웜은 후속 메시지를 받을 수 있는 subagent provider에서만 시작됩니다. 멘션이 곧 후속 메시지이기 때문입니다. provider는 `prepareContinuable`을 구현해야 하며, `spawn`과 `fork`가 이를 구현합니다. ACP, Codex, Claude Code처럼 일회성 provider이거나 이를 구현하지 않고 등록된 provider는 멤버를 실행할 수 없으므로, `/swarm <task>`는 그런 provider에서의 시작을 거부하고 첫 멘션에서 실패하는 대신 이유를 밝힙니다. `swarm_add_member`도 다시 확인합니다. 플러그인이 로드된 뒤에도 provider 행이 추가되거나 제거될 수 있기 때문입니다.
+스웜은 후속 메시지를 받을 수 있는 subagent provider에서만 시작됩니다. 멘션이 곧 후속 메시지이기 때문입니다. provider는 `continuable`을 선언해야 하며, `spawn`과 `fork`가 그렇게 선언합니다. ACP, Codex, Claude Code처럼 일회성 provider이거나 이를 선언하지 않고 등록된 provider는 멤버를 실행할 수 없으므로, `/swarm <task>`는 그런 provider에서의 시작을 거부하고 첫 멘션에서 실패하는 대신 이유를 밝힙니다. `swarm_add_member`도 다시 확인합니다. 플러그인이 로드된 뒤에도 provider 행이 추가되거나 제거될 수 있기 때문입니다.
 
 `/swarm status`는 세 가지 상태 중 하나로 답합니다. 이 대화에 스웜이 없는 경우(기록이 없고 카탈로그로 다시 만들 수도 없음), `Members: none.`인 스웜, 또는 멤버마다 역할·활동·세션 id를 담은 한 줄입니다. 읽는 쪽이 설명하지 못한 카탈로그 분기는 각각 `Unreadable:` 줄을 따로 받습니다. 그 줄은 분기 이름, 이유(`corrupt`, `unsupported`, `unavailable`), 그리고 그 이유가 목록에 무엇을 뜻하는지 밝히므로, 읽지 못한 분기가 없는 멤버처럼 보이는 일은 없습니다. 다시 불러온 뒤 복구된 스웜은 보드 기록이 복원되지 않았다는 사실도 함께 알립니다.
 
@@ -58,7 +58,7 @@ dsh plugin --profile web add file:<path-to-checkout>
 
 | 필드 | 기본값 | 의미 |
 |---|---|---|
-| `provider` | `spawn` | 멤버를 실행하는 subagent provider입니다. `prepareContinuable`을 지원해야 하며, `fork`를 쓰면 자식이 대화를 상속합니다. |
+| `provider` | `spawn` | 멤버를 실행하는 subagent provider입니다. `continuable`을 선언해야 하며, `fork`를 쓰면 자식이 대화를 상속합니다. |
 | `maxMembers` | `8` | 스웜 하나의 실행 중 멤버 상한입니다(1–32). |
 | `auditor` | `true` | 모든 스웜에서 코디네이터가 지시를 받기 전에 `auditor` 한 명을 시작하고, 코디네이터에게 그 판정에 답하라고 알립니다. `false`이면 아무도 시작하지 않고 그 지시도 빠지며, 역할은 손으로 추가할 수 있습니다. `maxMembers`가 2 미만인 스웜에는 감사자를 두지 않습니다. 감사자가 들어가면 작업할 슬롯이 남지 않기 때문입니다. |
 | `gate` | `off` | `plan`이면 계획 게이트가 켜집니다. 코디네이터가 정확한 멤버 브리프와 함께 `swarm_plan`을 제출하고, 감사자가 여기에 답하며, 계획이 승인될 때까지 어떤 멤버도 시작되지 않습니다. `auditor: true`가 필요합니다. |

@@ -40,7 +40,7 @@ function host(options: HostOptions = {}): { ctx: Context; wiring: Wiring } {
       name,
       capabilities: {},
       inheritsParentContext: false,
-      prepareContinuable: async () => ({}),
+      continuable: true,
     }),
   }
   const webServer = {
