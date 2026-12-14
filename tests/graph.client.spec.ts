@@ -67,6 +67,18 @@ describe('graphLayout', () => {
     expect(layout.span).toBe(0)
     for (const lane of layout.lanes) expect(Number.isFinite(lane.y)).toBe(true)
   })
+
+  it('keeps board order between posts that share a millisecond', () => {
+    // Two posts can land on the same clock tick; without the sequence tie-break
+    // the segment that joins them would be drawn back to front.
+    const layout = graphLayout([
+      postView({ seq: 7, from: 'lead', time: 2_000 }),
+      postView({ seq: 8, from: 'lead', time: 2_000 }),
+      postView({ seq: 9, from: 'lead', time: 5_000 }),
+    ], LANES, 600, 200)
+    expect(layout.nodes.map(node => node.seq)).toEqual([7, 8, 9])
+    for (const edge of layout.edges) expect(edge.x2).toBeGreaterThanOrEqual(edge.x1)
+  })
 })
 
 describe('spanLabel', () => {

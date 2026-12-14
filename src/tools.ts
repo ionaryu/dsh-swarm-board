@@ -232,21 +232,19 @@ function verdictTool(runtime: SwarmRuntime): ToolDefinition {
       }
       const input = asRecord(args)
       const planId = requiredInteger(input.plan, 'plan')
-      const verdict = input.verdict === 'pass' || input.verdict === 'object'
-        ? input.verdict
-        : (() => { throw new Error('verdict must be pass or object') })()
+      if (input.verdict !== 'pass' && input.verdict !== 'object') {
+        throw new Error('verdict must be pass or object')
+      }
+      const reason = optionalText(input.reason, 'reason', 1_000)
+      const fix = optionalText(input.fix, 'fix', 1_000)
       return applyVerdict(runtime, swarm, agent, {
         planId,
-        verdict,
+        verdict: input.verdict,
         // An empty basis is refused by the gate with its own code, so the
         // auditor sees BASIS_REQUIRED rather than a generic argument error.
         basis: typeof input.basis === 'string' ? input.basis.slice(0, BASIS_MAX_CHARS) : '',
-        ...(optionalText(input.reason, 'reason', 1_000) === undefined
-          ? {}
-          : { reason: optionalText(input.reason, 'reason', 1_000) as string }),
-        ...(optionalText(input.fix, 'fix', 1_000) === undefined
-          ? {}
-          : { fix: optionalText(input.fix, 'fix', 1_000) as string }),
+        ...(reason === undefined ? {} : { reason }),
+        ...(fix === undefined ? {} : { fix }),
       }, exec.signal)
     },
   }

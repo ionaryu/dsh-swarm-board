@@ -71,11 +71,35 @@ const STOPPED_ROOTS = new Set<string>()
 const KILLED_SESSIONS = new Set<string>()
 
 /**
+ * Most ids one process-wide memory keeps.
+ *
+ * A host outlives any number of conversations, and these two sets only have to
+ * remember the trees that are still reachable, so they are bounded: the entry an
+ * id displaces belongs to a tree old enough that recovery would not find it.
+ */
+const MEMORY_LIMIT = 4096
+
+/**
+ * Remember one id, dropping the oldest when the memory is full.
+ * @param memory - the set to write.
+ * @param id - the id to remember, moved to the newest position.
+ */
+function remember(memory: Set<string>, id: string): void {
+  // Re-inserting keeps a repeated id at the newest position, so the eviction
+  // below only ever drops something nothing has mentioned in a long time.
+  memory.delete(id)
+  memory.add(id)
+  if (memory.size <= MEMORY_LIMIT) return
+  const oldest = memory.values().next()
+  if (oldest.done !== true) memory.delete(oldest.value)
+}
+
+/**
  * Remember that a conversation's swarm was stopped by its user.
  * @param rootId - the coordinator session id at the root of the subagent tree.
  */
 export function markStoppedRoot(rootId: string): void {
-  STOPPED_ROOTS.add(rootId)
+  remember(STOPPED_ROOTS, rootId)
 }
 
 /**
@@ -522,7 +546,7 @@ export async function stopMember(
   const was = await activityOf(runtime, swarm, member.sessionId)
   // Remove it from the swarm first so a tool call from that session cannot slip in.
   runtime.store.killMember(swarm, member.name)
-  KILLED_SESSIONS.add(member.sessionId)
+  remember(KILLED_SESSIONS, member.sessionId)
   const failures: string[] = []
   let interrupted = false
   try {

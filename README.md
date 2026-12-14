@@ -61,7 +61,7 @@ Every field is optional and validated when the row loads.
 | `provider` | `spawn` | Subagent provider that runs members. It must declare `continuable`; `fork` makes children inherit the conversation. |
 | `maxMembers` | `8` | Live member ceiling for one swarm (1–32). |
 | `auditor` | `true` | Start one `auditor` with every swarm, before the coordinator is instructed, and tell the coordinator to answer its verdicts. `false` starts none and drops that instruction; the role is still addable by hand. A swarm with `maxMembers` < 2 gets none, because the auditor would leave no slot for the work. |
-| `gate` | `off` | `plan` turns on the plan gate: the coordinator submits `swarm_plan` with the exact member briefs, the auditor answers it, and no member starts until the plan is approved. Requires `auditor: true`. |
+| `gate` | `off` | `plan` turns on the plan gate: the coordinator submits `swarm_plan` with the exact member briefs, the auditor answers it, and no member starts until the plan is approved. Requires `auditor: true` and `maxMembers` of at least 2, because the auditor takes one slot and the approved work needs another. |
 | `gateActions` | `always` | How hard the action gate holds the coordinator's own tools while the gate is on: `always`, `until-approved`, or `off`. |
 | `gateActionsAsk` | `false` | Offer an approval prompt instead of a refusal for a gated tool call; without an approval channel it degrades to a refusal. |
 | `extraReadOnlyTools` | `[]` | Extra tool names the action gate treats as read-only. |

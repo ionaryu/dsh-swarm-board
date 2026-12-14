@@ -121,6 +121,18 @@ export function createSwarmCommand(runtime: SwarmRuntime): CommandDefinition {
       const auditor: AuditorStart = runtime.config.auditor
         ? await startSwarmAuditor(runtime, swarm, agent, signal)
         : {}
+      // The gate rests on the auditor: with none, every plan would be refused as
+      // AUDITOR_OFFLINE and no member could ever start, so the swarm is closed
+      // here instead of accepting a task it cannot run.
+      if (runtime.config.gate === 'plan' && auditor.member === undefined) {
+        runtime.store.close(swarm)
+        await persistSwarm(runtime, swarm)
+        return {
+          kind: 'error',
+          text: 'Could not start the swarm: the plan gate needs an auditor to judge plans and none started '
+            + `(${auditor.problem ?? 'unknown reason'}).`,
+        }
+      }
       try {
         agent.steer(swarmMessage(
           coordinatorBrief({

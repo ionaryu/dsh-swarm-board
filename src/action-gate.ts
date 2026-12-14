@@ -11,7 +11,6 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-tools'
 import { logWarn, type SwarmRuntime } from './runtime.ts'
@@ -143,19 +142,4 @@ export function registerActionGate(ctx: Context, runtime: SwarmRuntime): void {
       return next()
     }
   }, { prepend: true })
-}
-
-/**
- * Read the coordinator of a swarm, when it is resident.
- * @param runtime - services, store, and configuration.
- * @param caller - an agent inside the swarm.
- * @returns the root agent, or undefined when it cannot be resolved.
- */
-export function coordinatorOf(runtime: SwarmRuntime, caller: Agent): Agent | undefined {
-  try {
-    return runtime.ctx.subagents.rootOf(caller)
-  } catch (error) {
-    logWarn(runtime, 'could not resolve the swarm root', error)
-    return undefined
-  }
 }

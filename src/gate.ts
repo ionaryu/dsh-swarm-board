@@ -38,8 +38,23 @@ const WAKE_MAX_CHARS = 12_000
 /** Longest `basis` a plan or a verdict may carry. */
 export const BASIS_MAX_CHARS = 1_000
 
+/**
+ * The timers one swarm has scheduled, split by what they wait on.
+ *
+ * The nudge chain and the hard cap are kept apart because a plan the auditor
+ * already answered stops needing the first while the second still bounds the
+ * wait: dropping both would let a passed plan wait forever, and keeping both
+ * keeps asking an auditor that has nothing left to say.
+ */
+interface ScheduledTimers {
+  /** Handles of the idle-nudge chain, already-fired ones included. */
+  readonly nudges: unknown[]
+  /** Handle of the hard cap, when one is scheduled. */
+  cap?: unknown
+}
+
 /** Handles of the timers one swarm has scheduled. */
-const TIMERS = new WeakMap<Swarm, unknown[]>()
+const TIMERS = new WeakMap<Swarm, ScheduledTimers>()
 
 /** The process clock, used when a runtime supplies no seam. */
 const GLOBAL_TIMERS: GateTimers = {
@@ -111,10 +126,25 @@ export function planProblem(swarm: Swarm, draft: PlanDraft, runtime: SwarmRuntim
  * @param swarm - the swarm whose gate timers are cleared.
  */
 export function clearGateTimers(swarm: Swarm): void {
-  const handles = TIMERS.get(swarm)
-  if (handles === undefined) return
+  const scheduled = TIMERS.get(swarm)
+  if (scheduled === undefined) return
   TIMERS.delete(swarm)
-  for (const handle of handles) GLOBAL_TIMERS.clearTimeout(handle)
+  for (const handle of scheduled.nudges) GLOBAL_TIMERS.clearTimeout(handle)
+  if (scheduled.cap !== undefined) GLOBAL_TIMERS.clearTimeout(scheduled.cap)
+}
+
+/**
+ * Cancel the idle nudges and leave the hard cap running.
+ *
+ * A plan the auditor already answered has nothing left to nudge: the only wait
+ * still worth timing out is the one for the user.
+ * @param swarm - the swarm whose nudge chain is cleared.
+ */
+function clearNudgeTimers(swarm: Swarm): void {
+  const scheduled = TIMERS.get(swarm)
+  if (scheduled === undefined) return
+  for (const handle of scheduled.nudges) GLOBAL_TIMERS.clearTimeout(handle)
+  scheduled.nudges.length = 0
 }
 
 /**
@@ -220,6 +250,15 @@ export async function applyVerdict(
   if (plan.state !== 'submitted') {
     throw new Error(`PLAN_NOT_PENDING: plan #${plan.planId} is already ${plan.state}`)
   }
+  // Under `user` authority a pass leaves the plan submitted so the user can
+  // approve it, which is not an invitation to answer it a second time: one plan
+  // carries one verdict. Revising is a new submission, with its own plan id.
+  if (plan.verdict !== undefined) {
+    throw new Error(
+      `PLAN_NOT_PENDING: plan #${plan.planId} was already answered (${plan.verdict.verdict}); `
+      + 'submit a revised plan with swarm_plan, or approve this one with /swarm approve',
+    )
+  }
   const basis = input.basis.trim()
   if (basis === '') throw new Error('BASIS_REQUIRED: quote the part of the request the verdict rests on')
   if (input.verdict === 'object' && (input.reason === undefined || input.fix === undefined)) {
@@ -239,10 +278,13 @@ export async function applyVerdict(
 
   if (input.verdict === 'pass') {
     if (runtime.config.approvalAuthority === 'user') {
-      // The auditor recommends; only the user approves. The plan stays
-      // submitted and its timers keep running, so a plan nobody answers still
-      // fails rather than parking the swarm forever.
+      // The auditor recommends; only the user approves. The plan stays submitted
+      // so it is still startable by `/swarm approve`, but the auditor has
+      // answered and must not be nudged for a verdict it already gave. The hard
+      // cap keeps running, so a plan nobody answers still fails rather than
+      // parking the swarm forever, and it reports the real reason by then.
       plan.state = 'submitted'
+      clearNudgeTimers(swarm)
     } else {
       plan.state = 'approved'
       plan.objections = 0
@@ -390,7 +432,18 @@ export function planStatusLine(swarm: Swarm): string | undefined {
   const where = `plan #${plan.planId}: ${plan.state} (${counts})`
   if (plan.state === 'objected') return `${where} — ${clip(plan.verdict?.fix ?? plan.verdict?.reason ?? '', 200)}`
   if (plan.state === 'unavailable') return `${where} — ${clip(plan.unavailable ?? '', 200)}`
-  if (plan.state === 'submitted') return `${where} — awaiting @auditor${plan.nudges > 0 ? ` (${plan.nudges} nudge${plan.nudges === 1 ? '' : 's'})` : ''}`
+  if (plan.state === 'submitted') {
+    // A pass under `user` authority is already on the board, so naming the
+    // auditor as the one being waited on sends the reader to the wrong place.
+    if (plan.verdict?.verdict === 'pass') {
+      return `${where} — passed by @${plan.verdict.by}, waiting for the user`
+    }
+    // The auditor holds a member's name, which a replacement auditor changes:
+    // spelling it out keeps the line naming somebody who is on the roster.
+    const auditor = auditorOf(swarm)?.name ?? 'auditor'
+    const nudged = plan.nudges > 0 ? ` (${plan.nudges} nudge${plan.nudges === 1 ? '' : 's'})` : ''
+    return `${where} — awaiting @${auditor}${nudged}`
+  }
   if (plan.state === 'escalated') return `${where} — escalated to the user`
   return where
 }
@@ -453,18 +506,18 @@ async function wakeAuditorWithPlan(
 function schedule(runtime: SwarmRuntime, swarm: Swarm, coordinator: Agent): void {
   clearGateTimers(swarm)
   const timers = runtime.timers ?? GLOBAL_TIMERS
-  const handles: unknown[] = []
-  handles.push(timers.setTimeout(() => {
+  const scheduled: ScheduledTimers = { nudges: [] }
+  scheduled.nudges.push(timers.setTimeout(() => {
     void runNudge(runtime, swarm, coordinator, timers).catch(error => {
       logWarn(runtime, 'plan nudge failed', error)
     })
   }, runtime.config.verdictIdleNudgeMs))
-  handles.push(timers.setTimeout(() => {
+  scheduled.cap = timers.setTimeout(() => {
     void runHardCap(runtime, swarm, coordinator).catch(error => {
       logWarn(runtime, 'plan timeout failed', error)
     })
-  }, runtime.config.approvalTimeoutMs))
-  TIMERS.set(swarm, handles)
+  }, runtime.config.approvalTimeoutMs)
+  TIMERS.set(swarm, scheduled)
 }
 
 /**
@@ -482,6 +535,9 @@ async function runNudge(
 ): Promise<void> {
   const plan = swarm.plan
   if (plan === undefined || plan.state !== 'submitted' || swarm.closed) return
+  // An answered plan has nobody left to nudge: only the hard cap can still act
+  // on it. A nudge already in flight when the verdict landed lands here.
+  if (plan.verdict !== undefined) return
   const auditor = auditorOf(swarm)
   if (auditor === undefined) {
     await markUnavailable(runtime, swarm, 'the auditor is gone', coordinator)
@@ -529,9 +585,9 @@ function scheduleNudge(
       logWarn(runtime, 'plan nudge failed', error)
     })
   }, runtime.config.verdictIdleNudgeMs)
-  const handles = TIMERS.get(swarm)
-  if (handles === undefined) TIMERS.set(swarm, [handle])
-  else handles.push(handle)
+  const scheduled = TIMERS.get(swarm)
+  if (scheduled === undefined) TIMERS.set(swarm, { nudges: [handle] })
+  else scheduled.nudges.push(handle)
 }
 
 /**
@@ -543,7 +599,17 @@ function scheduleNudge(
 async function runHardCap(runtime: SwarmRuntime, swarm: Swarm, coordinator: Agent): Promise<void> {
   const plan = swarm.plan
   if (plan === undefined || plan.state !== 'submitted' || swarm.closed) return
-  await markUnavailable(runtime, swarm, `no verdict within ${runtime.config.approvalTimeoutMs}ms`, coordinator)
+  // A plan the auditor already passed is waiting on the user, not on a verdict,
+  // and the record has to say which: "no verdict" would deny the one that exists.
+  const waited = `${runtime.config.approvalTimeoutMs}ms`
+  await markUnavailable(
+    runtime,
+    swarm,
+    plan.verdict === undefined
+      ? `no verdict within ${waited}`
+      : `the auditor passed it and no approval arrived within ${waited}`,
+    coordinator,
+  )
 }
 
 /**

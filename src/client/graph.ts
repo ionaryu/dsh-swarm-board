@@ -83,7 +83,9 @@ export function graphLayout(
   const plotted = posts
     .filter(post => post.notice !== true && known.has(post.from))
     .slice()
-    .sort((left, right) => left.time - right.time)
+    // Sequence breaks a tie: two posts can share a millisecond, and an
+    // arbitrary order between them draws the segment that joins them backwards.
+    .sort((left, right) => left.time - right.time || left.seq - right.seq)
   const first = plotted[0]?.time ?? 0
   const last = plotted[plotted.length - 1]?.time ?? 0
   const span = Math.max(0, last - first)

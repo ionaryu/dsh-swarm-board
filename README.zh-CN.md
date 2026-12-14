@@ -61,7 +61,7 @@ swarm 只会在能接收后续消息的子 agent provider 上启动，因为一�
 | `provider` | `spawn` | 运行成员所用的子 agent provider。它必须声明 `continuable`；`fork` 会让子 agent 继承该对话。 |
 | `maxMembers` | `8` | 单个 swarm 的存活成员上限（1–32）。 |
 | `auditor` | `true` | 每个 swarm 都启动一名 `auditor`，且在向协调者下达指令之前启动，并告知协调者要回应它的裁定。`false` 不启动任何审计者，并去掉该指令；该角色仍可手动添加。`maxMembers` < 2 的 swarm 不会获得审计者，因为审计者会占掉一个本该用于工作的名额。 |
-| `gate` | `off` | `plan` 开启计划门禁：协调者用 `swarm_plan` 提交确切的成员简报，审计者对此作答，计划获批之前没有任何成员会启动。需要 `auditor: true`。 |
+| `gate` | `off` | `plan` 开启计划门禁：协调者用 `swarm_plan` 提交确切的成员简报，审计者对此作答，计划获批之前没有任何成员会启动。需要 `auditor: true`，且 `maxMembers` 至少为 2，因为审计者占一个名额，获批的工作还需要另一个。 |
 | `gateActions` | `always` | 门禁开启期间，动作门禁对协调者自身工具的拦截力度：`always`、`until-approved` 或 `off`。 |
 | `gateActionsAsk` | `false` | 对被门禁拦截的工具调用提供批准提示而不是直接拒绝；没有批准通道时会退化为拒绝。 |
 | `extraReadOnlyTools` | `[]` | 动作门禁额外视为只读的工具名。 |

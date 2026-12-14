@@ -85,4 +85,13 @@ describe('resolveConfig', () => {
     expect(equal.maxPostChars).toBe(4000)
     expect(equal.maxReadChars).toBe(4000)
   })
+
+  it('rejects a plan gate with no room for the auditor and its work', () => {
+    // The auditor takes one of the member slots, so one slot leaves nothing to
+    // approve: the swarm would start and every plan would be refused.
+    expect(() => resolveConfig({ gate: 'plan', maxMembers: 1 })).toThrow(/maxMembers of at least 2/)
+    // Two is the smallest workable size, and one slot is fine without the gate.
+    expect(resolveConfig({ gate: 'plan', maxMembers: 2 }).maxMembers).toBe(2)
+    expect(resolveConfig({ maxMembers: 1 }).maxMembers).toBe(1)
+  })
 })

@@ -58,6 +58,15 @@ export class LruCache<K, V> {
     if (!oldest.done) this.entries.delete(oldest.value)
   }
 
+  /**
+   * Drop one entry.
+   * @param key - entry key.
+   * @returns whether an entry was held under it.
+   */
+  delete(key: K): boolean {
+    return this.entries.delete(key)
+  }
+
   /** Drop every entry. */
   clear(): void {
     this.entries.clear()
@@ -90,7 +99,12 @@ export class TtlLruCache<K, V> {
   get(key: K, now: number = Date.now()): Cached<V> | undefined {
     const hit = this.entries.get(key)
     if (hit === undefined) return undefined
-    return hit.at + this.ttlMs > now ? hit : undefined
+    if (hit.at + this.ttlMs > now) return hit
+    // An expired entry is dropped rather than left to age in place. Keeping it
+    // would charge the limit for a dead value, and the read above has just
+    // marked it most recently used, so it would outlive entries still in use.
+    this.entries.delete(key)
+    return undefined
   }
 
   /**

@@ -130,6 +130,8 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
   const childMaxTokens = optionalInteger(input.childMaxTokens, 'childMaxTokens')
   const maxReadChars = integer(input.maxReadChars, 'maxReadChars', 48000, 4000, 200000)
   const maxPostChars = integer(input.maxPostChars, 'maxPostChars', 4000, 200, 8000)
+  const maxMembers = integer(input.maxMembers, 'maxMembers', 8, 1, 32)
+  const gate = choice(input.gate, 'gate', ['off', 'plan'], 'off')
   // One accepted post must be readable, so the read budget cannot be the
   // smaller of the two: a load would otherwise accept posts no read may return.
   if (maxPostChars > maxReadChars) {
@@ -138,11 +140,22 @@ export function resolveConfig(raw: unknown): ResolvedConfig {
       + 'one accepted post has to fit one board read',
     )
   }
+  // The gate rests on an auditor, and the auditor takes a member slot of its
+  // own: with one slot there is nobody to judge a plan and no room for the work
+  // it would have approved, so the swarm could start and then never act. That
+  // is a configuration mistake, and it fails here rather than at the first
+  // `swarm_plan`.
+  if (gate === 'plan' && maxMembers < 2) {
+    throw invalid(
+      `gate "plan" needs maxMembers of at least 2, because the auditor takes one slot `
+      + `and the approved work needs another (got ${String(maxMembers)})`,
+    )
+  }
   return {
     provider: text(input.provider, 'provider') ?? 'spawn',
-    maxMembers: integer(input.maxMembers, 'maxMembers', 8, 1, 32),
+    maxMembers,
     auditor: optionalBoolean(input.auditor, 'auditor') ?? true,
-    gate: choice(input.gate, 'gate', ['off', 'plan'], 'off'),
+    gate,
     gateActions: choice(input.gateActions, 'gateActions', ['off', 'until-approved', 'always'], 'always'),
     gateActionsAsk: optionalBoolean(input.gateActionsAsk, 'gateActionsAsk') ?? false,
     extraReadOnlyTools: stringList(input.extraReadOnlyTools, 'extraReadOnlyTools'),

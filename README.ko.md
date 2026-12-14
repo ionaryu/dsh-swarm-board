@@ -61,7 +61,7 @@ dsh plugin --profile web add file:<path-to-checkout>
 | `provider` | `spawn` | 멤버를 실행하는 subagent provider입니다. `continuable`을 선언해야 하며, `fork`를 쓰면 자식이 대화를 상속합니다. |
 | `maxMembers` | `8` | 스웜 하나의 실행 중 멤버 상한입니다(1–32). |
 | `auditor` | `true` | 모든 스웜에서 코디네이터가 지시를 받기 전에 `auditor` 한 명을 시작하고, 코디네이터에게 그 판정에 답하라고 알립니다. `false`이면 아무도 시작하지 않고 그 지시도 빠지며, 역할은 손으로 추가할 수 있습니다. `maxMembers`가 2 미만인 스웜에는 감사자를 두지 않습니다. 감사자가 들어가면 작업할 슬롯이 남지 않기 때문입니다. |
-| `gate` | `off` | `plan`이면 계획 게이트가 켜집니다. 코디네이터가 정확한 멤버 브리프와 함께 `swarm_plan`을 제출하고, 감사자가 여기에 답하며, 계획이 승인될 때까지 어떤 멤버도 시작되지 않습니다. `auditor: true`가 필요합니다. |
+| `gate` | `off` | `plan`이면 계획 게이트가 켜집니다. 코디네이터가 정확한 멤버 브리프와 함께 `swarm_plan`을 제출하고, 감사자가 여기에 답하며, 계획이 승인될 때까지 어떤 멤버도 시작되지 않습니다. `auditor: true`와 2 이상의 `maxMembers`가 필요합니다. 감사자가 슬롯 하나를 쓰고 승인된 작업에도 하나가 더 필요하기 때문입니다. |
 | `gateActions` | `always` | 게이트가 켜져 있는 동안 액션 게이트가 코디네이터 자신의 도구를 얼마나 강하게 붙잡을지 정합니다: `always`, `until-approved`, `off`. |
 | `gateActionsAsk` | `false` | 게이트에 걸린 tool call에 대해 거부 대신 승인 프롬프트를 제시합니다. 승인 채널이 없으면 거부로 떨어집니다. |
 | `extraReadOnlyTools` | `[]` | 액션 게이트가 읽기 전용으로 취급할 추가 도구 이름입니다. |

@@ -35,6 +35,8 @@ interface FakeOptions {
   readonly sendErrorCode?: string
   readonly failInterrupt?: boolean
   readonly failDispose?: boolean
+  /** Make every member start fail, as a refusing provider does. */
+  readonly failActivations?: boolean
   /** Rows always appended to the catalog read, such as diagnostics. */
   readonly extraRows?: readonly Record<string, unknown>[]
   /** Provider names registered with `continuable`. */
@@ -95,6 +97,7 @@ function createServices(options: FakeOptions = {}): Services {
 
   const subagents = {
     async startActivation(spec: Record<string, unknown>): Promise<SubagentActivation> {
+      if (options.failActivations === true) throw new Error('the provider refused to start a child')
       record.activations.push(spec)
       // Session ids are unique per host, so one test's removed session cannot
       // collide with another test's member in this process.
@@ -1382,6 +1385,18 @@ describe('the plan gate', () => {
     expect(result.text).toContain('needs an auditor')
   })
 
+  it('closes a gated swarm whose auditor could not start', async () => {
+    // The gate rests on the auditor: a swarm that cannot judge a plan would
+    // accept a task and then refuse every plan, so it is closed instead.
+    const h = harness({ config: { gate: 'plan' }, failActivations: true })
+    const result = await h.run('do work')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('needs an auditor')
+    expect(h.runtime.store.forCoordinator(h.lead.id)?.closed).toBe(true)
+    // Nothing was instructed, so the conversation did not become a coordinator.
+    expect(h.steered).toHaveLength(0)
+  })
+
   it('says the plan is pending in status, and tells the coordinator how to start', async () => {
     const h = gated()
     await h.run('do work')
@@ -1461,5 +1476,72 @@ describe('the plan gate with user authority', () => {
     const result = await h.run('approve 1')
     expect(result.kind).toBe('error')
     expect(result.text).toContain('approvalAuthority')
+  })
+
+  it('stops nudging an auditor that has already passed the plan', async () => {
+    const clock = fakeClock()
+    const h = harness({
+      timers: clock.timers,
+      config: {
+        gate: 'plan',
+        approvalAuthority: 'user',
+        verdictIdleNudgeMs: 1_000,
+        verdictNudges: 2,
+        approvalTimeoutMs: 600_000,
+      },
+    })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'their words' })
+    const sent = h.record.sends.length
+    await clock.advance(1_000)
+    // The auditor answered; a nudge would ask for a verdict that already exists,
+    // and every wake costs a turn.
+    expect(h.record.sends.length).toBe(sent)
+    const plan = h.runtime.store.forCoordinator(h.lead.id)?.plan
+    expect(plan?.nudges).toBe(0)
+    expect(plan?.state).toBe('submitted')
+  })
+
+  it('says the auditor passed when the hard cap is what fails the plan', async () => {
+    const clock = fakeClock()
+    const h = harness({
+      timers: clock.timers,
+      config: {
+        gate: 'plan',
+        approvalAuthority: 'user',
+        verdictIdleNudgeMs: 1_000,
+        verdictNudges: 2,
+        approvalTimeoutMs: 20_000,
+      },
+    })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'their words' })
+    await clock.advance(20_000)
+    const plan = h.runtime.store.forCoordinator(h.lead.id)?.plan
+    expect(plan?.state).toBe('unavailable')
+    // The verdict exists, so the record must not deny it.
+    expect(plan?.verdict?.verdict).toBe('pass')
+    expect(plan?.unavailable).toMatch(/passed it and no approval/)
+    expect(plan?.unavailable).not.toMatch(/no verdict/)
+  })
+
+  it('refuses a second verdict on a plan it already answered', async () => {
+    const clock = fakeClock()
+    const h = harness({
+      timers: clock.timers,
+      config: { gate: 'plan', approvalAuthority: 'user', approvalTimeoutMs: 600_000 },
+    })
+    await h.run('do work')
+    await h.plan({ assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }], basis: 'b' })
+    await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'their words' })
+    await expect(h.verdict(h.agentOf('auditor'), {
+      plan: 1, verdict: 'object', basis: 'their words', reason: 'too broad', fix: 'narrow it',
+    })).rejects.toThrow(/PLAN_NOT_PENDING/)
+    // The pass it already gave stands.
+    const plan = h.runtime.store.forCoordinator(h.lead.id)?.plan
+    expect(plan?.verdict?.verdict).toBe('pass')
+    expect(plan?.objections).toBe(0)
   })
 })
