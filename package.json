@@ -1,6 +1,6 @@
 {
   "name": "dsh-swarm-board",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "description": "Adds a /swarm command and a live swarm panel: a coordinator splits the task across named worker agents that coordinate on a shared mention board",
   "license": "MIT",
   "publishConfig": {
@@ -41,7 +41,8 @@
     "licenses"
   ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "dsh": "^0.3.0-rc.1 || ^0.4.0-alpha.1"
   },
   "keywords": [
     "dsh",
@@ -68,12 +69,12 @@
     "check": "pnpm run typecheck && pnpm run test && pnpm run build"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-commands": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-subagent": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1"
+    "@deepseek-ai/cordis": "~4.2.0 || ~4.2.2-alpha.1",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-commands": "^0.3.0-rc.1 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-subagent": "^0.3.0-rc.1 || ^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1 || ^0.4.0-alpha.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -96,12 +97,12 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-commands": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-subagent": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/cordis": "4.2.2-alpha.3",
+    "@deepseek-ai/dsh-agent": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-commands": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-subagent": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",
     "esbuild": "^0.25.0",
