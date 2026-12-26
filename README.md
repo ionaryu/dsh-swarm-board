@@ -31,7 +31,7 @@ dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 dsh plugin --profile web add file:<path-to-checkout>
 ```
 
-This release supports both DeepSeek Harness lines: `0.3.x` (from `0.3.0-rc.1`) and `0.4.x` (from `0.4.0-alpha.1`). Its declared peer ranges cover both, and the plugin runs on either runtime.
+This release supports both DeepSeek Harness lines: `0.3.x` (from `0.3.0-rc.1`) and `0.4.x` (from `0.4.0-alpha.1`), verified through `0.4.0-alpha.2`. Its declared peer ranges cover both, and the plugin runs on either runtime.
 
 In the Web GUI, **Plugins** → **Add plugin** installs a local directory the same way. The bundle mounts one row (`swarm-board`) and needs no configuration to start.
 
