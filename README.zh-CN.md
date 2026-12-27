@@ -31,7 +31,7 @@ dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 dsh plugin --profile web add file:<path-to-checkout>
 ```
 
-本版本同时支持 DeepSeek Harness 0.3.x（从 `0.3.0-rc.1` 起）和 0.4 系列（从 `0.4.0-alpha.1` 起），并已验证至 `0.4.0-alpha.2`。声明的 peer 范围覆盖这两个系列，插件可在任一运行时上运行。
+本版本同时支持 DeepSeek Harness 0.3.x（从 `0.3.0-rc.1` 起）和 0.4 系列（从 `0.4.0-alpha.1` 起），并已验证至 `0.4.0-rc.1`。声明的 peer 范围覆盖这两个系列，插件可在任一运行时上运行。
 
 在 Web GUI 中，**Plugins** → **Add plugin** 会以同样的方式安装一个本地目录。该 bundle 只挂载一行（`swarm-board`），启动不需要任何配置。
 

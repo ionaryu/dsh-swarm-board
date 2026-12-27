@@ -31,7 +31,7 @@ dsh plugin --profile web add github:ionaryu/dsh-swarm-board
 dsh plugin --profile web add file:<path-to-checkout>
 ```
 
-이 버전은 DeepSeek Harness 0.3.x(`0.3.0-rc.1`부터)와 0.4 계열(`0.4.0-alpha.1`부터)을 모두 지원하며 `0.4.0-alpha.2`까지 검증했습니다. 선언된 peer 범위가 두 계열을 모두 포함하며, 플러그인은 어느 런타임에서도 실행됩니다.
+이 버전은 DeepSeek Harness 0.3.x(`0.3.0-rc.1`부터)와 0.4 계열(`0.4.0-alpha.1`부터)을 모두 지원하며 `0.4.0-rc.1`까지 검증했습니다. 선언된 peer 범위가 두 계열을 모두 포함하며, 플러그인은 어느 런타임에서도 실행됩니다.
 
 웹 GUI에서는 **Plugins** → **Add plugin**으로 로컬 디렉터리를 같은 방식으로 설치합니다. 번들은 행 하나(`swarm-board`)를 마운트하며, 시작하는 데 별도의 구성이 필요하지 않습니다.
 

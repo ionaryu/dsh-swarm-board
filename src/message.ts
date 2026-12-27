@@ -11,8 +11,9 @@
 
 import { randomUUID } from 'node:crypto'
 import type { ContextFormed, MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** Swarm instructions and board notices, attributed to this plugin. */
     swarm: { kind: 'swarm' } & ContextFormed
