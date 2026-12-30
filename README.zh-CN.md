@@ -176,7 +176,7 @@ Graph 标签页把 swarm 画成 [dsh-better-sidebar](https://github.com/omdsh-de
 
 工具调用内部不等待任何东西。一个已提交的计划会得到两个计时器：一次空闲催促（`verdictIdleNudgeMs`，最多 `verdictNudges` 次）和一个硬上限（`approvalTimeoutMs`），超过上限后计划变为 `unavailable`，并告知协调者去修改或询问用户。针对已被取代的计划的迟到裁定会被拒绝（`PLAN_SUPERSEDED`），一个指派只启动一次（`ASSIGNMENT_CONSUMED`），而门禁开启期间审计者不能被移除（`AUDITOR_PROTECTED`），因为门禁正是依赖它。
 
-门禁还会拦住协调者自己的工具。门禁开启期间，`tools/pre-execute`——harness 共享的策略 waterfall——会拒绝协调者的变更类调用，因此它无法在计划待处理期间自己直接写出改动（`gateActions: always`），无法在计划获批之前这么做（`until-approved`），或完全不受拦截（`off`）。门禁以 **prepended** 方式注册，因此它在链上任何其他策略之前裁决，而不是之后；这个先后关系取决于加载顺序，因为 cordis 只有一个 `prepend`，没有数值优先级。分类由本插件自己维护的白名单决定：读取类通过，本插件自己的 `swarm_*` 工具通过，而插件从未听说过的任何东西——一个新的 harness 工具、某个 MCP 服务器的工具——都算作变更。`extraReadOnlyTools` 扩展读取类集合，`gateActionsAsk: true` 把拒绝变成批准提示（在没有组合批准通道时会退化为拒绝）。
+门禁还会拦住协调者自己的工具。门禁开启期间，`tools/pre-execute`——harness 共享的策略 waterfall——会拒绝协调者的变更类调用，因此它无法在计划待处理期间自己直接写出改动（`gateActions: always`），无法在计划获批之前这么做（`until-approved`），或完全不受拦截（`off`）。门禁以 **prepended** 方式注册，因此它在链上任何其他策略之前裁决，而不是之后；这个先后关系取决于加载顺序，因为 cordis 只有一个 `prepend`，没有数值优先级。分类由本插件自己维护的白名单决定：读取类通过，本插件自己的 `swarm_*` 工具通过，而插件从未听说过的任何东西——一个新的 harness 工具、某个 MCP 服务器的工具——都算作变更。`extraReadOnlyTools` 扩展读取类集合，`gateActionsAsk: true` 把拒绝变成批准提示（在没有组合批准通道时会退化为拒绝）。 程序入口工具（`run_code`、`cua_run_code`）是例外：PTC 代理只能通过它们调用其他工具，因此入口放行，而程序调用的每个工具仍按名称判定；程序直接访问文件不是工具调用，不属于本门禁，仍由会话沙箱约束。
 
 计划状态只存在于内存中。它能挺过插件重新加载，但在宿主重启后消失，而这是安全的，因为重启后子 agent 并非驻留：在有人唤醒它之前什么都不会运行，且新成员需要新的计划。已经拥有获批简报的成员在被唤醒后继续按那份简报运行——它后续收到的指令并不因此获批。
 

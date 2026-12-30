@@ -129,6 +129,19 @@ describe('actionDecision', () => {
   it('judges nested program calls the same way', () => {
     expect(decide({}, { name: 'write', agent: { id: 'coordinator' }, parent: {} })).toMatchObject({ kind: 'deny' })
   })
+
+  it('lets a PTC program entry through instead of locking the coordinator out', () => {
+    for (const name of ['run_code', 'cua_run_code']) {
+      expect(decide({}, { name, agent: { id: 'coordinator' } })).toBeUndefined()
+      expect(decide({ gateActions: 'always' }, { name, agent: { id: 'coordinator' } }, submitted)).toBeUndefined()
+    }
+  })
+
+  it('still lets a program reach the plan gate and coordination surface', () => {
+    for (const name of ['swarm_plan', 'swarm_status', 'swarm_read', 'ask_user_question']) {
+      expect(decide({}, { name, agent: { id: 'coordinator' }, parent: {} })).toBeUndefined()
+    }
+  })
 })
 
 describe('planProblem', () => {

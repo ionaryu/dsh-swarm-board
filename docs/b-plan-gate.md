@@ -203,7 +203,8 @@ ctx.on('tools/pre-execute', async (exec, next) => {
 `ToolDefinition`에 `readOnly` 플래그가 없고 재사용할 분류기도 없다(§1.2). 따라서 플러그인이 **읽기 전용 이름 집합**을 소유하고, 그 외는 **미지 = 변이**로 취급한다(fail-closed).
 
 - 읽기 전용(기본): `read`, `glob`, `grep`, `web_fetch`, `web_search`, `weather`, `skill`, `present`, `todo_write`, `ask_user_question`, `job_output`, `job_list`, `list_*`, `mcp__*` 중 읽기 계열은 명시 등록으로 확장.
-- 변이: `write`, `edit`, `apply_patch`, `pwsh`, `bash`, `workflow`, `run_code`, MCP 쓰기 도구.
+- 변이: `write`, `edit`, `apply_patch`, `pwsh`, `bash`, `workflow`, MCP 쓰기 도구.
+- 프로그램 진입(`run_code`, `cua_run_code`): PTC 에이전트가 직접 호출할 수 있는 유일한 도구이므로 진입 자체는 통과시키고, 프로그램이 `tools.*`로 부르는 중첩 호출을 이름으로 판정한다(§5.1-6). 진입까지 막으면 코디네이터가 `swarm_plan`조차 부를 수 없어 게이트가 스스로를 잠근다. 프로그램이 Node API로 파일을 직접 쓰는 것은 도구 호출이 아니므로 이 게이트가 아니라 세션 샌드박스가 경계다.
 - 이스케이프: `extraReadOnlyTools: string[]`(배포별 추가).
 
 **용어 정리(v2.1)**: v2는 앞에서는 거부 목록처럼, 뒤에서는 allowlist라고 적어 모순이었다. 구현은 **allowlist 하나**다.
@@ -437,3 +438,4 @@ L2: 20) 승인 전 `write` deny 21) 승인 전 `pwsh` deny 22) 승인 전 `read`
 | 6 | `until-approved` | 승인 후 통과 | 같음 | 기본값은 설계대로 `always`. |
 | 7 | 패널 | 계획 상태 표시(선택) | **미구현** — 보드·`swarm_status`만 | 이번 컷의 범위를 도구·커맨드·게이트로 한정. |
 | 8 | `escalationPolicy` | `wait-user` / `fail-fast` | 같음. `fail-fast`면 한도 초과 시 `escalated`가 아니라 `unavailable` | 무인 실행이 승인을 기다리며 멈추지 않게 한다. |
+| 9 | PTC 프로그램 진입 | `run_code`도 변이 도구로 차단 | `run_code`·`cua_run_code` 진입은 통과, 중첩 호출만 이름으로 판정 | PTC 에이전트는 `run_code`가 유일한 직접 도구다. 진입을 막으면 `swarm_plan`·`swarm_status`조차 부를 수 없어 게이트가 스스로를 잠근다. 프로그램의 직접 파일 접근은 도구 호출이 아니라 세션 샌드박스 경계다. |

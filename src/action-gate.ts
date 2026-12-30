@@ -53,6 +53,19 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 const READ_ONLY_PREFIXES: readonly string[] = ['read_mcp_resource', 'list_mcp_resource']
 
 /**
+ * Program-entry tools that carry a program to the code runtime.
+ *
+ * A PTC agent reaches every tool through one of these entries, including the
+ * coordination surface (`swarm_plan`, `swarm_status`, `swarm_read`). Refusing
+ * the entry itself would lock the coordinator out of the plan gate, so the
+ * entry passes and the program's own tool calls are judged one by one: each
+ * arrives through this same pipeline as a nested call with its own name.
+ * Direct filesystem access by the program is not a tool call; the session
+ * sandbox, not this gate, bounds it.
+ */
+const PROGRAM_ENTRY_TOOLS: ReadonlySet<string> = new Set(['run_code', 'cua_run_code'])
+
+/**
  * Whether one call may change the workspace.
  * @param name - the called tool's name.
  * @param extra - deployment-added read-only names.
@@ -78,6 +91,9 @@ export type ActionDecision = PreToolDecision | undefined
 export function actionDecision(runtime: SwarmRuntime, exec: ToolExecution): ActionDecision {
   const config = runtime.config
   if (config.gate !== 'plan' || config.gateActions === 'off') return undefined
+  // The program entry is the only direct tool a PTC agent has, so it must be
+  // allowed through for the coordinator to submit (or inspect) a plan at all.
+  if (PROGRAM_ENTRY_TOOLS.has(exec.name)) return undefined
   const agent = exec.agent
   const mutating = isMutating(exec.name, config.extraReadOnlyTools)
   if (!mutating) return undefined
