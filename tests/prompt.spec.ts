@@ -171,6 +171,44 @@ describe('briefs', () => {
     expect(text).toContain('swarm_add_member')
   })
 
+  it('gives every new piece its own fresh member and rules out reusing one', () => {
+    const text = coordinatorBrief({ title: 'tests', task: 'Add tests', maxMembers: 8, provider: 'spawn' })
+    expect(text).toContain('One member works on one piece, once, in a fresh context')
+    expect(text).toContain('Never hand a second piece, a later step, or a follow-up assignment to an existing member')
+    expect(text).toContain('New work gets a new member with a new name')
+    expect(text).toContain('not after a broad track')
+    expect(text).not.toContain('investigation track')
+    expect(text).toContain('wait for my signal for Y')
+    expect(text).toContain('the coordinator cannot wake it again')
+    expect(text).toContain('the coordinator cannot wake a member whose turn has settled')
+    const gated = coordinatorBrief({
+      title: 'tests',
+      task: 'Add tests',
+      maxMembers: 8,
+      provider: 'spawn',
+      auditor: 'auditor',
+      gate: { maxObjections: 3, approvalAuthority: 'escalation' },
+    })
+    expect(gated).toContain('Give each piece its own plan entry with its own fresh member name')
+    expect(gated).toContain('start each approved assignment with its own `swarm_add_member({planId, assignmentId})`')
+    expect(gated).toContain('never send a later assignment or step to an existing member')
+    expect(gated).toContain('the runtime refuses the coordinator')
+    expect(gated).toContain('submit a new plan with new assignments and fresh names')
+  })
+
+  it('keeps the survey wake rule for rounds, and tells members to finish their brief now', () => {
+    const survey = coordinatorBrief({ title: 'tests', task: 'Decide', maxMembers: 4, provider: 'spawn', mode: 'survey' })
+    expect(survey).toContain('A finished member goes idle rather than away, and mentioning it wakes it again.')
+    expect(survey).not.toContain('the coordinator cannot wake it again')
+    const work = coordinatorBrief({ title: 'tests', task: 'Add tests', maxMembers: 4, provider: 'spawn' })
+    expect(work).not.toContain('A finished member goes idle rather than away')
+    const member = memberBrief({
+      name: 'parser', role: 'worker', title: 'tests', task: 'Add tests', brief: 'Own the parser', roster: [],
+    })
+    expect(member).toContain('Your brief is your whole job and your first turn is when you do it')
+    expect(member).toContain('instead of waiting for a later signal from the coordinator')
+  })
+
   it('gives a member its brief, the task, the roster, and the board rules', () => {
     const text = memberBrief({
       name: 'parser',
@@ -225,6 +263,7 @@ describe('briefs', () => {
     // different order than the assignments did.
     expect(text).toContain('name exactly one')
     expect(text).toContain('@lead` for the coordinator\'s own statement')
+    expect(text).toContain('one assignment bundles several sequential pieces')
     // It cannot block, so the brief must not promise a veto.
     expect(text).toContain('You cannot block anything')
     // The generic completion report is replaced, not doubled.

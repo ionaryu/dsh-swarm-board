@@ -178,6 +178,20 @@ describe('planProblem', () => {
     expect(check({ assignments: [ASSIGNMENT, { ...ASSIGNMENT, id: 'a2', name: 'b' }], basis: 'b' }, { maxMembers: 2 }))
       .toMatch(/at most 1 assignments/)
   })
+
+  it('refuses to plan new work onto a member name that already exists', () => {
+    const { runtime, swarm } = host()
+    runtime.store.addMember(swarm, {
+      name: 'parser', role: 'worker', sessionId: 'child-1', brief: 'Old piece', createdAt: 1, state: 'waiting',
+    })
+    const reused = planProblem(swarm, { assignments: [ASSIGNMENT], basis: 'b' }, runtime)
+    expect(reused).toMatch(/@parser is already a member of this swarm/)
+    expect(reused).toMatch(/fresh member in a new context/)
+    // A removed member still held a session, so its name cannot start a fresh one either.
+    swarm.members.get('parser')!.state = 'killed'
+    expect(planProblem(swarm, { assignments: [ASSIGNMENT], basis: 'b' }, runtime))
+      .toMatch(/@parser is already a member/)
+  })
 })
 
 describe('takeAssignment', () => {

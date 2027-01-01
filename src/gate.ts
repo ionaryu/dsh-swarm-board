@@ -12,6 +12,7 @@
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { deliverPost, sendDirect } from './deliver.ts'
+import { takenNames } from './member.ts'
 import { swarmMessage } from './message.ts'
 import { COORDINATOR_NAME } from './mentions.ts'
 import { clip } from './prompt.ts'
@@ -112,6 +113,9 @@ export function planProblem(swarm: Swarm, draft: PlanDraft, runtime: SwarmRuntim
     ids.add(assignment.id)
     if (names.has(assignment.name)) return `@${assignment.name} appears twice in one plan`
     names.add(assignment.name)
+    if (swarm.members.has(assignment.name)) {
+      return `@${assignment.name} is already a member of this swarm; each assignment starts a fresh member in a new context — give new work a new name`
+    }
     if (assignment.role === 'auditor') return 'an auditor cannot be planned; the runtime starts it'
     if (assignment.brief.trim() === '') return `assignment ${assignment.id} needs a brief`
     if (assignment.brief.length > config.maxBriefChars) {
@@ -178,6 +182,19 @@ export async function submitPlan(
   }
   const problem = planProblem(swarm, draft, runtime)
   if (problem !== undefined) throw new Error(`plan refused: ${problem}`)
+  // Every assignment starts its own member, and a member starts once. A name
+  // the conversation's catalog already holds (a live member, a removed one,
+  // or one from an earlier swarm here) can never start a fresh session, so
+  // refuse it now instead of approving a plan whose assignment cannot start.
+  const taken = await takenNames(runtime, swarm.coordinatorId)
+  for (const assignment of draft.assignments) {
+    if (taken.has(assignment.name)) {
+      throw new Error(
+        `plan refused: @${assignment.name} is already carried by a subagent in this conversation's tree; `
+        + 'each assignment starts a fresh member in a new context — give new work a new name',
+      )
+    }
+  }
 
   const plan: SwarmPlan = {
     planId: (swarm.plan?.planId ?? 0) + 1,

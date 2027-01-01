@@ -63,7 +63,7 @@ import {
   type StopOutcome,
   type SwarmRuntime,
 } from './runtime.ts'
-import type { BoardPost, MemberRole, Swarm } from './types.ts'
+import type { BoardPost, MemberRole, Swarm, SwarmMember } from './types.ts'
 
 /** The text-only result definition every swarm tool shares. */
 const textOutput: ToolDefinition['output'] = {
@@ -125,8 +125,10 @@ function planTool(runtime: SwarmRuntime): ToolDefinition {
     name: 'swarm_plan',
     description:
       'Submit the swarm\'s split for approval. Each assignment carries the exact brief its member will start with, '
-      + 'so approving the plan approves that text. The runtime posts the plan, wakes the auditor, and returns at once: '
-      + 'end your turn and the verdict wakes you. Only the coordinator may submit a plan. Requires the plan gate.',
+      + 'so approving the plan approves that text. Give every piece its own assignment with a fresh member name; '
+      + 'never bundle sequential steps or stages into one member, and never reuse an existing member\'s name. '
+      + 'The runtime posts the plan, wakes the auditor, and returns at once: end your turn and the verdict wakes you. '
+      + 'Only the coordinator may submit a plan. Requires the plan gate.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -134,7 +136,7 @@ function planTool(runtime: SwarmRuntime): ToolDefinition {
       properties: {
         assignments: {
           type: 'array',
-          description: 'One entry per member to start. At most maxMembers - 1 (the auditor takes one slot).',
+          description: 'One entry per fresh member to start: one piece per entry, finished in that member\'s one run. At most maxMembers - 1 (the auditor takes one slot).',
           items: {
             type: 'object',
             additionalProperties: false,
@@ -146,7 +148,7 @@ function planTool(runtime: SwarmRuntime): ToolDefinition {
               },
               name: {
                 type: 'string',
-                description: `Board name for the member. Lowercase letters, digits and "-", starting with a letter; reserved: ${RESERVED_NAMES.join(', ')}.`,
+                description: `Board name for the member. A fresh name: not an existing member and not already carried by a subagent in this conversation; new work gets a new member in a fresh context. Lowercase letters, digits and "-", starting with a letter; reserved: ${RESERVED_NAMES.join(', ')}.`,
               },
               role: {
                 type: 'string',
@@ -155,7 +157,7 @@ function planTool(runtime: SwarmRuntime): ToolDefinition {
               },
               brief: {
                 type: 'string',
-                description: 'What this member owns, what it must not touch, and what done means. This is the approved text.',
+                description: 'What this member owns, what it must not touch, and what done means. This is the approved text. Finishable in this one run: do not stage later work for the same member.',
               },
             },
           },
@@ -263,10 +265,12 @@ function addMemberTool(runtime: SwarmRuntime): ToolDefinition {
       (gated
         ? 'Start one member from an approved plan. Pass the plan id and assignment id; the runtime starts the member '
           + 'with the exact brief the auditor approved, so no new brief can be written here. Only a plan the auditor '
-          + 'passed is usable, and each assignment starts once. In a survey swarm, pass the member\'s own `concept` card '
+          + 'passed is usable, and each assignment starts once. Each assignment is its own member in a fresh context: '
+          + 'never hand a second piece or a later step to an existing member. In a survey swarm, pass the member\'s own `concept` card '
           + 'too: two live members may not share one.'
         : 'Add a named member to the current swarm and start its first turn. The member runs in its own subagent session '
-          + 'with a clean context, so its brief must carry everything it needs. Only the swarm coordinator may add members. '
+          + 'with a clean context, so its brief must carry everything it needs. One member is one piece of work: new work '
+          + 'gets a new member with a new name, never a follow-up to an existing member. Only the swarm coordinator may add members. '
           + 'A swarm keeps at most one auditor, and the runtime may already have started it. In a survey swarm `concept` '
           + 'is required: every member gets its own concept card, and two live members may not share one.'),
     parameters: {
@@ -418,7 +422,8 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
     description:
       'Post one message to the shared board. Every member named in `to` or mentioned as `@name` in the text is woken with '
       + 'the post; `@all` reaches the coordinator and every live member. A post without recipients stays on the board for '
-      + '`swarm_read` and wakes nobody. The result reports which recipients accepted the post and which did not.',
+      + '`swarm_read` and wakes nobody. In a work swarm the coordinator cannot wake a member whose turn already settled '
+      + '(the auditor is exempt): new work needs a new member in a fresh context. The result reports which recipients accepted the post and which did not.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -448,6 +453,30 @@ function postTool(runtime: SwarmRuntime): ToolDefinition {
         text,
         ...(explicit === undefined ? {} : { explicit }),
       })
+      // A work member gets one brief, once, in a fresh context. The coordinator
+      // is the one who assigns work, so it is the one who must not wake a member
+      // whose turn already settled: a second piece handed to the same session
+      // carries all of its old context, and in a gated swarm it would also
+      // bypass the plan the new work needed. Other members may still mention a
+      // settled member to fix the piece it already owns.
+      if (from === COORDINATOR_NAME && swarm.mode === 'work') {
+        const settled = resolution.to
+          .map(name => swarm.members.get(name))
+          .filter((member): member is SwarmMember =>
+            member !== undefined && member.role !== 'auditor' && member.state === 'waiting')
+        if (settled.length > 0) {
+          const names = settled.map(member => `@${member.name}`).join(', ')
+          const verb = settled.length === 1 ? 'has' : 'have'
+          const fresh = runtime.config.gate === 'plan'
+            ? 'submit a new plan with a new assignment and fresh name, then start it with swarm_add_member'
+            : 'start a fresh one with swarm_add_member under a new name'
+          throw new Error(
+            `${names} ${verb} already settled; the coordinator cannot wake a settled member or hand it another piece. `
+            + `New work starts in a fresh member with a new name and a new context: ${fresh}. `
+            + 'Another member may still mention it about the piece it already owns.',
+          )
+        }
+      }
       const post = runtime.store.append(swarm, {
         from,
         to: resolution.to,

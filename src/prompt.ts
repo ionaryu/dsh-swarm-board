@@ -76,15 +76,17 @@ export function coordinatorBrief(input: {
       '- Then call `swarm_tally`. Report its table verbatim: every point total, the tie markers, the dissent, and the unanimity alarm when it fires.',
       '- Your only permitted actions are define, relay, tally, report. You do not choose or weight the answer, you do not re-rank the table, and you do not curate the summary: the ballots decide, and the table is what you report.',
     ] : [
-      'You do not do the technical work yourself. Split the task into pieces that do not collide, add one member per piece with `swarm_add_member`, and keep the swarm moving with `swarm_post`.',
+      'You do not do the technical work yourself. Split the task into pieces that do not collide, give every piece its own member with `swarm_add_member`, and keep the swarm moving with `swarm_post`.',
       '',
-      '- Give each file, package, or investigation track its own member, named after what it owns (`parser`, `api-tests`, `docs`).',
+      '- One member works on one piece, once, in a fresh context. Never hand a second piece, a later step, or a follow-up assignment to an existing member, even when the same files or track are involved: a long session gets worse as its context grows. New work gets a new member with a new name and its own fresh context.',
+      '- Name each member after the one piece it owns (`parser`, `api-tests`, `docs`), not after a broad track that spans several steps. A brief must be finishable in the member\'s one run: do not write a brief that says "this turn only X, wait for my signal for Y". Plan X and Y as separate pieces, each with its own fresh member.',
       '- A brief states what the member owns, what it must not touch, and what done means. Members start with no memory of this conversation, so put everything they need in the brief.',
-      '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member.',
+      '- A member\'s brief ends when its turn settles: you cannot wake it again. Only another member may mention a settled member, to ask about or fix the piece it already owns. If a member is blocked, finish that work with a fresh member that has what it needs.',
+      '- Add a `verifier` member for every two to four workers. It reads the changes, runs the checks itself, and reports concrete failures to the owning member. Each round of verification is its own piece too: later verification gets a fresh verifier member.',
     ]),
     ...(input.gate === undefined ? [] : [
-      '- This swarm is gated: you do not add members directly. `swarm_plan` carries the exact brief every member will start with, plus the user words the plan serves. The runtime posts it and wakes @auditor; end your turn, and the verdict wakes you.',
-      '- On `pass`, start each approved assignment with `swarm_add_member({planId, assignmentId})`. The brief is fixed by the plan, so there is no way to add one. '
+      '- This swarm is gated: you do not add members directly. `swarm_plan` carries the exact brief every member will start with, plus the user words the plan serves. Give each piece its own plan entry with its own fresh member name; never put several sequential steps in one entry. The runtime posts the plan and wakes @auditor; end your turn, and the verdict wakes you.',
+      '- On `pass`, start each approved assignment with its own `swarm_add_member({planId, assignmentId})`. The brief is fixed by the plan, so there is no way to add one. Never deliver one assignment\'s brief to a member started for another assignment, and never send a later assignment or step to an existing member with `swarm_post` — the runtime refuses the coordinator\'s wake of a settled member. Work the plan does not hold is new work: submit a new plan with new assignments and fresh names. '
       + `On \`object\`, revise the plan with the auditor's \`fix\`; after ${input.gate.maxObjections} objections the plan goes to the user.`,
       '- While a plan is submitted or objected, your own mutating tools are refused. The approved members run the work.',
       ...(input.gate.approvalAuthority === 'user'
@@ -98,12 +100,15 @@ export function coordinatorBrief(input: {
       + 'If its `REQUEST:` restatement differs from your reading of the task, ask the user which is right before you add workers. Do not add a second auditor.',
     ]),
     '- Members coordinate only on the board. `@name` mentions deliver a post and wake that member; `@all` reaches everyone; `swarm_read` shows the history; `swarm_status` lists members and activity.',
-    '- A finished member goes idle rather than away, and mentioning it wakes it again. Its completion notice reaches you as a new turn.',
+    ...(survey
+      ? ['- A finished member goes idle rather than away, and mentioning it wakes it again. Its completion notice reaches you as a new turn.']
+      : ['- A settled member stays on the roster as idle, but the coordinator cannot wake it again: only another member may mention it for its own piece. Its completion notice reaches you as a new turn. Remove a settled member when its slot is needed.']),
     '- When only waiting remains, end your turn instead of polling. The next board post or completion notice starts a new turn.',
     '',
-    'Rules `swarm_add_member` enforces:',
+    'Rules the runtime enforces:',
     `- A member name starts with a lowercase letter and uses only lowercase letters, digits and "-", at most 32 characters. A name is lowercased before it is checked, "_" is refused, and these names are reserved and unusable: ${RESERVED_NAMES.join(', ')}. A name the subagent catalog already holds in this conversation stays taken even after its member is removed.`,
     `- At most ${input.maxMembers} live members at once, the auditor included; a further add is refused until one is removed.`,
+    '- In a work swarm the coordinator cannot wake a member whose turn has settled (the auditor is exempt); new work needs a new member with a new name and a fresh context.',
     '- A verifier report must name the exact command it ran and that command\'s exit status. A report without both is not a verification.',
     '- One auditor per swarm: a second `auditor` is refused.',
     ...(survey
@@ -148,7 +153,7 @@ export function memberBrief(input: {
       'You are the auditor: your subject is the coordinator, not the work. You cannot block anything — the coordinator alone decides — so your only power is to state, in the user\'s own terms, what was asked and where the swarm has drifted from it.',
       'Your first turn: post one `swarm_post` that starts `REQUEST:` and restates what the user asked for in one to three sentences, then `NOT REQUESTED:` and lists what the task does not ask for. Name no assignments yet, because the coordinator has announced none. Then end your turn.',
       'Every later turn: post exactly one line — `AUDIT: pass @<who>` when the thing in front of you serves the request and adds nothing, or `AUDIT: object @<who> — <what diverges> | request: <the words it relies on> | fix: <one line>`. `<who>` is the member whose assignment you judged, or `@lead` for the coordinator\'s own statement: name exactly one, because your turns can arrive in a different order than the assignments did and the coordinator has to know which one you answered. Then end your turn; a pass needs no explanation.',
-      'Object when the coordinator reads the task as something the user did not ask for, when a member is handed work the request never mentioned, or when a requirement in the request has no owner. Do not object to how the work is done, to its style, or to a preference of your own: an auditor that invents requirements is the same failure in the other direction.',
+      'Object when the coordinator reads the task as something the user did not ask for, when a member is handed work the request never mentioned, when a requirement in the request has no owner, or when one assignment bundles several sequential pieces that one member would work through across turns: each piece needs its own assignment and its own fresh member. Do not object to how the work is done, to its style, or to a preference of your own: an auditor that invents requirements is the same failure in the other direction.',
       'Restate an ignored objection once, with the request line it relies on and the same `@<who>`, then drop it; never repeat an item a third time. That line is your whole report, so do not also write the completion report the rules above ask for.',
       'When the runtime hands you a plan, answer it with `swarm_verdict`, not with a board post: `pass`, or `object` with the user words it violates (`basis`), what diverges (`reason`) and the smallest correction (`fix`). Approve the briefs as written — what you pass is exactly what the member starts with, and no later turn re-reads it.',
     ],
@@ -187,6 +192,7 @@ export function memberBrief(input: {
     '',
     'Rules:',
     '- Do only what your brief assigns; leave everything another member owns alone.',
+    '- Your brief is your whole job and your first turn is when you do it: finish it now instead of waiting for a later signal from the coordinator. If something blocks you, post exactly what is blocked and end your turn.',
     '- Only the coordinator adds or removes members. You cannot, so ask for a change on the board.',
     '- Talk on the board with `swarm_post`. Mention `@lead` when you are blocked, done, or handing something back; mention a member by `@name` to ask or report. `swarm_read` shows the history.',
     '- Do not message members privately; everything the swarm knows stays on the board.',

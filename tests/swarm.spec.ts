@@ -664,7 +664,8 @@ describe('swarm_post', () => {
     const h = harness({ failSends: true })
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    const text = String(await h.post(h.lead, { text: '@parser @ghost' }))
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
+    const text = String(await h.post(h.childFor('checker'), { text: '@parser @ghost' }))
     expect(text).toContain('No member named @ghost')
     expect(text).toContain('Not delivered: @parser (delivery refused)')
   })
@@ -673,7 +674,8 @@ describe('swarm_post', () => {
     const h = harness({ failSends: true })
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    await h.post(h.lead, { text: '@parser take this', to: ['parser'] })
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
+    await h.post(h.childFor('checker'), { text: '@parser take this', to: ['parser'] })
     const swarm = h.runtime.store.forCoordinator(h.lead.id)
     const stored = swarm?.posts.find(post => post.text === '@parser take this')
     expect(stored?.delivery).toHaveLength(1)
@@ -687,7 +689,8 @@ describe('swarm_post', () => {
     const h = harness({ failSends: true, sendError: 'no live owner', sendErrorCode: 'UNAUTHORIZED' })
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    const text = String(await h.post(h.lead, { text: '@parser take', to: ['parser'] }))
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
+    const text = String(await h.post(h.childFor('checker'), { text: '@parser take', to: ['parser'] }))
     expect(text).toContain('UNAUTHORIZED')
     const stored = h.runtime.store.forCoordinator(h.lead.id)?.posts.find(post => post.text === '@parser take')
     expect(stored?.delivery[0]).toMatchObject({ code: 'UNAUTHORIZED', outcome: 'failed' })
@@ -698,12 +701,62 @@ describe('swarm_post', () => {
     const h = plainHarness({ config: { maxPostChars: 8000 } })
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
     const text = `${'a'.repeat(4000)}${'b'.repeat(4000)}`
-    const result = String(await h.post(h.lead, { text, to: ['parser'] }))
+    const result = String(await h.post(h.childFor('checker'), { text, to: ['parser'] }))
     expect(result).toContain('Delivered to @parser')
     const delivered = h.record.sends[0]?.text ?? ''
     expect(delivered).toContain('b'.repeat(100))
     expect(delivered).not.toContain('…')
+  })
+
+  it('refuses the coordinator wake of a settled work member, while another member may still mention it', async () => {
+    const h = harness()
+    await h.run('do work')
+    await h.addMember(h.lead, { name: 'parser', brief: 'Own the parser' })
+    await Promise.resolve()
+    await Promise.resolve()
+    const swarm = h.runtime.store.forCoordinator(h.lead.id)
+    expect(swarm?.members.get('parser')?.state).toBe('waiting')
+    const postsBefore = swarm?.posts.length ?? 0
+    const sendsBefore = h.record.sends.length
+    const refusal = await h.post(h.lead, { text: '@parser now do the next piece' })
+      .catch((error: Error) => error.message)
+    expect(refusal).toContain('@parser has already settled')
+    expect(refusal).toContain('the coordinator cannot wake a settled member or hand it another piece')
+    expect(refusal).toContain('New work starts in a fresh member with a new name and a new context')
+    expect(refusal).toContain('swarm_add_member')
+    expect(swarm?.posts.length).toBe(postsBefore)
+    expect(h.record.sends.length).toBe(sendsBefore)
+    // A verifier (or any other member) may still wake it about the piece it owns.
+    await h.addMember(h.lead, { name: 'checker', role: 'verifier', brief: 'Check the parser' })
+    const fixed = String(await h.post(h.childFor('checker'), { text: '@parser fix the parse error in your piece' }))
+    expect(fixed).toContain('Delivered to @parser')
+  })
+
+  it('points the coordinator at a fresh plan when the settled guard fires in a gated work swarm', async () => {
+    const h = harness({ timers: fakeClock().timers, config: { gate: 'plan' } })
+    await h.run('do work')
+    await h.plan({
+      assignments: [{ id: 'a1', name: 'parser', role: 'worker', brief: 'Own the parser' }],
+      basis: 'the user asked',
+    })
+    await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'their words' })
+    await h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })
+    await Promise.resolve()
+    await Promise.resolve()
+    const refusal = await h.post(h.lead, { text: '@parser now do the next piece' })
+      .catch((error: Error) => error.message)
+    expect(refusal).toContain('submit a new plan with a new assignment and fresh name')
+  })
+
+  it('lets the coordinator mention a settled auditor', async () => {
+    const h = harness()
+    await h.run('do work')
+    await Promise.resolve()
+    await Promise.resolve()
+    const text = String(await h.post(h.lead, { text: '@auditor answer the objection' }))
+    expect(text).toContain('Delivered to @auditor')
   })
 })
 
@@ -712,10 +765,11 @@ describe('swarm_read and swarm_status', () => {
     const h = plainHarness()
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    await h.post(h.lead, { text: '@parser one', to: ['parser'] })
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
+    await h.post(h.childFor('checker'), { text: '@parser one', to: ['parser'] })
     await h.post(h.childFor('parser'), { text: '@lead two' })
-    const page = String(await h.read(h.lead, { since: 2 }))
-    expect(page).toContain('of #4 written')
+    const page = String(await h.read(h.lead, { since: 4 }))
+    expect(page).toContain('of #6 written')
     expect(page).not.toContain('#1]')
     const mine = String(await h.read(h.lead, { mentioning: 'parser' }))
     expect(mine).toContain('one')
@@ -749,16 +803,19 @@ describe('swarm_read and swarm_status', () => {
     const h = harness()
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
-    await h.post(h.lead, { text: '@parser one', to: ['parser'] })
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
+    await h.post(h.childFor('checker'), { text: '@parser one', to: ['parser'] })
+    await h.post(h.childFor('checker'), { text: '@lead two', to: ['lead'] })
     // A board name is lowercase, but a model may write it as a mention.
     const upper = String(await h.read(h.lead, { mentioning: '@Parser' }))
     expect(upper).toContain('one')
     // The coordinator alias names the same participant.
     const alias = String(await h.read(h.lead, { mentioning: 'coordinator' }))
-    expect(alias).toContain('one')
+    expect(alias).toContain('two')
     // A bare `@` filters nothing instead of matching no post.
     const bare = String(await h.read(h.lead, { mentioning: '@' }))
     expect(bare).toContain('one')
+    expect(bare).toContain('two')
   })
 
   it('says a swarm has no members instead of showing an empty list', async () => {
@@ -811,8 +868,9 @@ describe('swarm_read and swarm_status', () => {
     })
     await h.run('do work')
     await h.addMember(h.lead, { name: 'parser', brief: 'x' })
+    await h.addMember(h.lead, { name: 'checker', brief: 'y' })
     for (let index = 0; index < 8; index += 1) {
-      await h.post(h.lead, { text: `${index}:${'x'.repeat(490)}`, to: ['parser'] })
+      await h.post(h.childFor('checker'), { text: `${index}:${'x'.repeat(490)}`, to: ['parser'] })
     }
     const page = String(await h.read(h.lead, {}))
     expect(page.length).toBeLessThanOrEqual(4000)
@@ -865,7 +923,7 @@ describe('recovery after a plugin reload', () => {
     const first = harness()
     await first.run('do work')
     await first.addMember(first.lead, { name: 'parser', brief: 'x' })
-    await first.post(first.lead, { text: '@parser start' })
+    await first.post(first.agentOf('parser'), { text: '@lead start' })
     const second = first.reload()
     const status = await second.run('status')
     expect(status.text).toContain('Swarm "(recovered swarm)"')
@@ -1154,7 +1212,7 @@ describe('board persistence', () => {
       swarm: { posts: { seq: number }[] }
     }
     const highest = Math.max(...saved.swarm.posts.map(post => post.seq))
-    const again = await restarted.post(restarted.lead, { text: 'carry on', to: ['parser'] })
+    const again = await restarted.post(restarted.agentOf('parser'), { text: 'carry on', to: ['lead'] })
     expect(again).toContain(`#${String(highest + 1)}`)
   })
 
@@ -1414,6 +1472,32 @@ describe('the plan gate', () => {
     const second = first.reload()
     await second.run('status')
     expect(second.runtime.store.forCoordinator(second.lead.id)?.plan).toBeUndefined()
+  })
+
+  it('refuses a plan that reuses a member name and accepts a fresh name for new work', async () => {
+    const h = gated()
+    await h.run('do work')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'u' })
+    await h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })
+    await expect(h.plan({ assignments: [{ ...ASSIGNMENT, id: 'a2', brief: 'Next piece' }], basis: 'b' }))
+      .rejects.toThrow(/@parser is already a member of this swarm/)
+    expect(await h.plan({
+      assignments: [{ ...ASSIGNMENT, id: 'a2', name: 'parser-2', brief: 'Next piece' }],
+      basis: 'b',
+    })).toContain('Plan #2 submitted (a2)')
+  })
+
+  it('refuses a plan assignment whose name an earlier swarm in the conversation used', async () => {
+    const h = gated()
+    await h.run('first')
+    await h.plan({ assignments: [ASSIGNMENT], basis: 'b' })
+    await h.verdict(h.agentOf('auditor'), { plan: 1, verdict: 'pass', basis: 'u' })
+    await h.addMember(h.lead, { planId: 1, assignmentId: 'a1' })
+    await h.run('stop')
+    await h.run('second')
+    await expect(h.plan({ assignments: [ASSIGNMENT], basis: 'b' }))
+      .rejects.toThrow(/already carried by a subagent/)
   })
 })
 
